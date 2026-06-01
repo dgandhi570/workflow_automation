@@ -14,7 +14,7 @@ const PORT = process.env.PORT || 3001;
 // Security middleware
 app.use(helmet());
 
-// CORS
+// CORS — also covers cross-origin EventSource (SSE) connections from the Vite dev server
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || "http://localhost:5173").split(",");
 app.use(
   cors({
@@ -26,6 +26,7 @@ app.use(
       }
     },
     credentials: true,
+    exposedHeaders: ["Content-Type", "Cache-Control"],
   })
 );
 

@@ -173,10 +173,14 @@ Extract and return a JSON object with any NEW information found (only include fi
   "teams_for_review": ["array of team names for manual review"],
   "approval_actions": ["what happens when approved"],
   "rejection_actions": ["what happens when rejected"],
-  "timeouts_or_delays": ["any SLA or timing requirements"],
+  "timeouts_or_delays": ["any SLA or timing requirements, e.g., 48-hour review SLA"],
   "sub_processes": ["any sub-workflows mentioned"],
-  "variables_needed": ["workflow variables to track"],
+  "variables_needed": ["workflow variables to track, e.g., credit_decision, credit_limit"],
   "user_actions_needed": ["screens/forms to show the user"],
+  "manual_review_needed": "true if a human team must review the application, otherwise false or null",
+  "parallel_checks_needed": "true if multiple API checks run simultaneously, otherwise false or null",
+  "error_handling_needed": "true if explicit error/failure handling is mentioned, otherwise false or null",
+  "event_dependencies": ["array of external events to wait for, e.g., payment_confirmed, document_uploaded"],
   "missing_critical_info": ["list what critical info is still needed to build the workflow"]
 }
 

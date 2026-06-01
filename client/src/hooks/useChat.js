@@ -1,6 +1,10 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { sessionApi, workflowApi } from "../services/api";
 
+// In development, connect directly to the Express backend to avoid Vite proxy
+// buffering SSE streams. In production the app and API share the same origin.
+const SSE_BASE = import.meta.env.DEV ? "http://localhost:3001" : "";
+
 const STARTER_PROMPTS = [
   "Create a personal loan journey for salaried employees",
   "Build a KYC verification workflow for new customers",
@@ -14,16 +18,107 @@ export function useChat() {
   const [isLoading, setIsLoading] = useState(false);
   const [phase, setPhase] = useState("idle");
   const [currentWorkflow, setCurrentWorkflow] = useState(null);
+  const [progressiveWorkflow, setProgressiveWorkflow] = useState(null);
+  const [sseConnected, setSseConnected] = useState(false);
   const [validation, setValidation] = useState(null);
   const [error, setError] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [context, setContext] = useState({});
   const abortRef = useRef(null);
   const sessionIdRef = useRef(null);
+  const sseRef = useRef(null);
 
-  // Keep ref in sync for use inside interval closure
   useEffect(() => {
     sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  // Open SSE connection when a session is established
+  useEffect(() => {
+    if (!sessionId) return;
+
+    // Bypass Vite dev-proxy by connecting directly to the Express server.
+    // Vite's proxy buffers HTTP responses, breaking SSE streaming.
+    const sse = new EventSource(`${SSE_BASE}/api/workflow/stream/${sessionId}`);
+    sseRef.current = sse;
+
+    sse.onopen = () => setSseConnected(true);
+    sse.onerror = () => setSseConnected(false);
+
+    sse.addEventListener("node_added", (e) => {
+      const { node } = JSON.parse(e.data);
+      setProgressiveWorkflow((prev) => {
+        const nodes = [...(prev?.nodes || []), node];
+        const positions = { ...(prev?.positions || {}) };
+        if (node.position) positions[node.uuid] = node.position;
+        return {
+          journey: prev?.journey || {},
+          edges: prev?.edges || [],
+          ...prev,
+          nodes,
+          positions,
+          _progressive: true,
+        };
+      });
+    });
+
+    sse.addEventListener("node_removed", (e) => {
+      const { nodeId } = JSON.parse(e.data);
+      setProgressiveWorkflow((prev) => {
+        if (!prev) return prev;
+        const nodes = prev.nodes.filter((n) => n.uuid !== nodeId);
+        const positions = { ...(prev.positions || {}) };
+        delete positions[nodeId];
+        return { ...prev, nodes, positions };
+      });
+    });
+
+    sse.addEventListener("edge_added", (e) => {
+      const { edge } = JSON.parse(e.data);
+      setProgressiveWorkflow((prev) => ({
+        journey: prev?.journey || {},
+        nodes: prev?.nodes || [],
+        positions: prev?.positions || {},
+        ...prev,
+        edges: [...(prev?.edges || []), edge],
+        _progressive: true,
+      }));
+    });
+
+    sse.addEventListener("edge_removed", (e) => {
+      const { edgeId } = JSON.parse(e.data);
+      setProgressiveWorkflow((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          edges: (prev.edges || []).filter((ed) => ed.id !== edgeId),
+        };
+      });
+    });
+
+    sse.addEventListener("node_state", (e) => {
+      const { nodeId, state } = JSON.parse(e.data);
+      setProgressiveWorkflow((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            n.uuid === nodeId ? { ...n, _state: state } : n
+          ),
+        };
+      });
+    });
+
+    // Final workflow generated — clear progressive view (chat response has the real workflow)
+    sse.addEventListener("generation_done", () => {
+      setProgressiveWorkflow(null);
+      setSseConnected(false);
+    });
+
+    return () => {
+      sse.close();
+      sseRef.current = null;
+      setSseConnected(false);
+    };
   }, [sessionId]);
 
   const addMessage = useCallback((role, content, meta = {}) => {
@@ -87,12 +182,12 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
 
       if (result.workflow) {
         setCurrentWorkflow(result.workflow);
+        setProgressiveWorkflow(null); // final workflow replaces progressive view
       }
       if (result.validation) {
         setValidation(result.validation);
       }
 
-      // Refresh context from server after each message (non-blocking)
       if (sessionId) {
         sessionApi.get(sessionId).then((s) => {
           if (s.context && Object.keys(s.context).length > 0) {
@@ -129,10 +224,16 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
   }, [sessionId, currentWorkflow, isSaving, addMessage]);
 
   const reset = useCallback(() => {
+    if (sseRef.current) {
+      sseRef.current.close();
+      sseRef.current = null;
+    }
     setMessages([]);
     setSessionId(null);
     setPhase("idle");
     setCurrentWorkflow(null);
+    setProgressiveWorkflow(null);
+    setSseConnected(false);
     setValidation(null);
     setError(null);
     setContext({});
@@ -145,6 +246,8 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     isLoading,
     phase,
     currentWorkflow,
+    progressiveWorkflow,
+    sseConnected,
     validation,
     error,
     isSaving,

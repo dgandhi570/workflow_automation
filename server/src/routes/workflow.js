@@ -4,6 +4,7 @@ const { processMessage, getSession } = require("../agents/orchestrator");
 const { validateWorkflow } = require("../agents/validatorAgent");
 const railsService = require("../services/railsService");
 const { transformToExportFormat } = require("../utils/workflowExporter");
+const sseManager = require("../utils/sseManager");
 const logger = require("../utils/logger");
 
 /**
@@ -145,6 +146,57 @@ router.get("/session/:sessionId/export", (req, res) => {
     logger.error("Session export error", { error: error.message });
     res.status(500).json({ error: error.message });
   }
+});
+
+/**
+ * GET /api/workflow/stream/:sessionId
+ * Server-Sent Events (SSE) endpoint — pushes progressive node/edge events to the client.
+ *
+ * Events pushed:
+ *   node_added    → { node }
+ *   node_removed  → { nodeId }
+ *   edge_added    → { edge }
+ *   edge_removed  → { edgeId }
+ *   node_state    → { nodeId, state }
+ *   generation_done → { nodeCount }
+ */
+router.get("/stream/:sessionId", (req, res) => {
+  const session = getSession(req.params.sessionId);
+  if (!session) {
+    return res.status(404).json({ error: "Session not found." });
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no"); // disable nginx buffering
+  res.flushHeaders();
+
+  sseManager.addConnection(req.params.sessionId, res);
+
+  // Replay all progressive state accumulated before this connection
+  if (session.intentGraph) {
+    for (const node of session.intentGraph.progressiveNodes) {
+      res.write(`event: node_added\ndata: ${JSON.stringify({ node })}\n\n`);
+    }
+    for (const edge of session.intentGraph.progressiveEdges) {
+      res.write(`event: edge_added\ndata: ${JSON.stringify({ edge })}\n\n`);
+    }
+  }
+
+  // If final workflow already exists, signal immediately
+  if (session.workflow) {
+    res.write(`event: generation_done\ndata: ${JSON.stringify({ nodeCount: session.workflow.nodes?.length || 0 })}\n\n`);
+  }
+
+  const keepAlive = setInterval(() => {
+    try { res.write(": keepalive\n\n"); } catch (_) {}
+  }, 25000);
+
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    sseManager.removeConnection(req.params.sessionId);
+  });
 });
 
 /**

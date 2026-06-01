@@ -128,6 +128,8 @@ export default function App() {
     isLoading,
     phase,
     currentWorkflow,
+    progressiveWorkflow,
+    sseConnected,
     validation,
     isSaving,
     context,
@@ -163,6 +165,23 @@ export default function App() {
           </div>
         </div>
         <div style={styles.headerRight}>
+          {sseConnected && !currentWorkflow && (
+            <span style={{
+              fontSize: "11px",
+              padding: "3px 10px",
+              borderRadius: "20px",
+              background: "rgba(167,139,250,0.1)",
+              border: "1px solid rgba(167,139,250,0.3)",
+              color: "#a78bfa",
+              fontWeight: "500",
+              display: "flex",
+              alignItems: "center",
+              gap: "5px",
+            }}>
+              <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#a78bfa", display: "inline-block", animation: "pulse 1.5s ease-in-out infinite" }} />
+              Live canvas
+            </span>
+          )}
           {currentWorkflow && (
             <span style={{
               fontSize: "11px",
@@ -253,6 +272,7 @@ export default function App() {
         {/* Workflow Preview Panel */}
         <WorkflowPanel
           workflow={currentWorkflow}
+          progressiveWorkflow={progressiveWorkflow}
           validation={validation}
           isSaving={isSaving}
           onSave={saveWorkflow}
@@ -267,6 +287,14 @@ export default function App() {
         @keyframes fadeSlideIn {
           from { opacity: 0; transform: translateY(8px); }
           to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.3; }
         }
       `}</style>
     </div>

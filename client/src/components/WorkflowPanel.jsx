@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import WorkflowVisualizer from "./WorkflowVisualizer";
 import { workflowApi } from "../services/api";
 
@@ -194,12 +194,22 @@ const NODE_COLORS = {
   wait_for_event: "#fbbf24",
 };
 
-export default function WorkflowPanel({ workflow, validation, isSaving, onSave }) {
-  const [activeTab, setActiveTab] = useState("overview");
+export default function WorkflowPanel({ workflow, progressiveWorkflow, validation, isSaving, onSave }) {
+  const [activeTab, setActiveTab] = useState("visual");
   const [copied, setCopied] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  if (!workflow) {
+  const displayWorkflow = workflow || progressiveWorkflow;
+  const isProgressive = !workflow && !!progressiveWorkflow;
+
+  // Switch to visual tab automatically when progressive nodes start arriving
+  useEffect(() => {
+    if (isProgressive && progressiveWorkflow?.nodes?.length > 0) {
+      setActiveTab("visual");
+    }
+  }, [isProgressive, progressiveWorkflow?.nodes?.length]);
+
+  if (!displayWorkflow) {
     return (
       <div style={styles.panel}>
         <div style={styles.header}>
@@ -208,17 +218,18 @@ export default function WorkflowPanel({ workflow, validation, isSaving, onSave }
           </span>
         </div>
         <div style={styles.emptyState}>
-          <div style={styles.emptyIcon}>🔄</div>
-          <div style={{ fontWeight: "600", color: "var(--text-secondary)" }}>No workflow yet</div>
-          <div style={{ fontSize: "12px" }}>Describe your workflow in the chat and the AI will generate it here.</div>
+          <div style={styles.emptyIcon}>◈</div>
+          <div style={{ fontWeight: "600", color: "var(--text-secondary)" }}>Canvas is ready</div>
+          <div style={{ fontSize: "12px" }}>Nodes will appear here as you answer the AI's questions.</div>
         </div>
       </div>
     );
   }
 
-  const { journey, nodes = [] } = workflow;
+  const { journey, nodes = [] } = displayWorkflow;
+  const realNodes = nodes.filter((n) => !n._isPlaceholder && n.type !== "_placeholder");
 
-  const nodeCounts = nodes.reduce((acc, n) => {
+  const nodeCounts = realNodes.reduce((acc, n) => {
     acc[n.type] = (acc[n.type] || 0) + 1;
     return acc;
   }, {});
@@ -258,17 +269,41 @@ export default function WorkflowPanel({ workflow, validation, isSaving, onSave }
     }
   };
 
-  const tabs = ["overview", "nodes", "visual", "json"];
+  // During progressive mode only show nodes + visual; json/overview need the final workflow
+  const tabs = isProgressive ? ["nodes", "visual"] : ["overview", "nodes", "visual", "json"];
 
   return (
     <div style={styles.panel}>
       <div style={styles.header}>
         <span style={styles.title}>
-          <span>📋</span>
-          {journey?.name || "Workflow"}
+          <span>{isProgressive ? "⚙" : "📋"}</span>
+          {isProgressive
+            ? (journey?.name || "Building Workflow…")
+            : (journey?.name || "Workflow")}
         </span>
-        <span style={styles.badge("99, 102, 241")}>{nodes.length} nodes</span>
+        <span style={styles.badge(isProgressive ? "167, 139, 250" : "99, 102, 241")}>
+          {isProgressive
+            ? `${realNodes.length} nodes · building`
+            : `${realNodes.length} nodes`}
+        </span>
       </div>
+
+      {/* Progressive build status bar */}
+      {isProgressive && (
+        <div style={{
+          padding: "6px 16px",
+          background: "rgba(167,139,250,0.06)",
+          borderBottom: "1px solid rgba(167,139,250,0.15)",
+          fontSize: "11px",
+          color: "#a78bfa",
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+        }}>
+          <span style={{ animation: "spin 1.5s linear infinite", display: "inline-block" }}>◌</span>
+          Mapping intents to nodes in real-time · confirm when ready to generate
+        </div>
+      )}
 
       {/* Tabs */}
       <div style={{ display: "flex", borderBottom: "1px solid var(--border)", padding: "0 16px" }}>
@@ -323,7 +358,7 @@ export default function WorkflowPanel({ workflow, validation, isSaving, onSave }
               <div style={styles.metaGrid}>
                 <div style={styles.metaCard}>
                   <div style={styles.metaLabel}>Nodes</div>
-                  <div style={styles.metaValue}>{nodes.length}</div>
+                  <div style={styles.metaValue}>{realNodes.length}</div>
                 </div>
                 <div style={styles.metaCard}>
                   <div style={styles.metaLabel}>Target</div>
@@ -388,29 +423,46 @@ export default function WorkflowPanel({ workflow, validation, isSaving, onSave }
 
         {activeTab === "nodes" && (
           <div style={styles.nodeList}>
-            {nodes.map((node, i) => (
-              <div key={i} style={styles.nodeItem(node.type)}>
-                <div style={styles.nodeDot(NODE_COLORS[node.type] || "#64748b")} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: "500", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {node.name || node.type}
+            {nodes.map((node, i) => {
+              const isPlaceholder = node._isPlaceholder || node.type === "_placeholder";
+              const isInferring = !isPlaceholder && node._state === "inferring";
+              return (
+                <div key={i} style={{
+                  ...styles.nodeItem(node.type),
+                  opacity: isPlaceholder ? 0.4 : 1,
+                  border: isInferring ? "1px dashed rgba(167,139,250,0.4)" : "1px solid var(--border)",
+                }}>
+                  <div style={{
+                    ...styles.nodeDot(NODE_COLORS[node.type] || "#64748b"),
+                    background: isPlaceholder ? "#374151" : (NODE_COLORS[node.type] || "#64748b"),
+                  }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{
+                      fontWeight: "500", overflow: "hidden",
+                      textOverflow: "ellipsis", whiteSpace: "nowrap",
+                      fontStyle: isPlaceholder ? "italic" : "normal",
+                      color: isPlaceholder ? "var(--text-muted)" : undefined,
+                    }}>
+                      {node.name || node.type}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      {isPlaceholder ? "TBD" : node.type}
+                      {isInferring && <span style={{ color: "#a78bfa", marginLeft: "4px" }}>· inferring</span>}
+                    </div>
                   </div>
-                  <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                    {node.type}
-                  </div>
+                  {!isPlaceholder && node.outputs?.length > 0 && (
+                    <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+                      → {node.outputs.length}
+                    </span>
+                  )}
                 </div>
-                {node.outputs?.length > 0 && (
-                  <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-                    → {node.outputs.length}
-                  </span>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
         {activeTab === "visual" && (
-          <WorkflowVisualizer workflow={workflow} />
+          <WorkflowVisualizer workflow={displayWorkflow} />
         )}
 
         {activeTab === "json" && (
@@ -452,21 +504,23 @@ export default function WorkflowPanel({ workflow, validation, isSaving, onSave }
         )}
       </div>
 
-      <div style={styles.footer}>
-        <button style={styles.btn("secondary")} onClick={copyJson}>
-          {copied ? "✓ Copied" : "📋 Copy"}
-        </button>
-        <button style={{ ...styles.btn("secondary"), opacity: isExporting ? 0.7 : 1 }} onClick={downloadJson} disabled={isExporting}>
-          {isExporting ? "Exporting..." : "⬇ Export"}
-        </button>
-        <button
-          style={{ ...styles.btn("primary"), opacity: isSaving ? 0.7 : 1 }}
-          onClick={onSave}
-          disabled={isSaving}
-        >
-          {isSaving ? "Saving..." : "💾 Save to Backend"}
-        </button>
-      </div>
+      {!isProgressive && (
+        <div style={styles.footer}>
+          <button style={styles.btn("secondary")} onClick={copyJson}>
+            {copied ? "✓ Copied" : "📋 Copy"}
+          </button>
+          <button style={{ ...styles.btn("secondary"), opacity: isExporting ? 0.7 : 1 }} onClick={downloadJson} disabled={isExporting}>
+            {isExporting ? "Exporting..." : "⬇ Export"}
+          </button>
+          <button
+            style={{ ...styles.btn("primary"), opacity: isSaving ? 0.7 : 1 }}
+            onClick={onSave}
+            disabled={isSaving}
+          >
+            {isSaving ? "Saving..." : "💾 Save to Backend"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

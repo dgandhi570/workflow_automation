@@ -5,6 +5,9 @@ const { validateWorkflow } = require("./validatorAgent");
 const { getSystemPrompt } = require("../prompts/systemPrompt");
 const railsService = require("../services/railsService");
 const logger = require("../utils/logger");
+const sseManager = require("../utils/sseManager");
+const { resolveNewIntents } = require("./intentResolver");
+const { initIntentGraph, buildSkeleton, processNewIntents } = require("./zoneManager");
 
 /**
  * In-memory session store.
@@ -29,6 +32,7 @@ function createSession() {
     context: {},
     phase: "gathering",
     workflow: null,
+    intentGraph: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   });
@@ -73,6 +77,11 @@ async function processMessage(sessionId, userMessage) {
   } catch (e) {
     logger.warn("Context extraction failed (non-fatal)", { error: e.message });
   }
+
+  // Step 1b: Progressive intent resolution — build nodes on canvas incrementally via SSE
+  processIntentResolution(session, sessionId).catch((e) => {
+    logger.warn("Intent resolution failed (non-fatal)", { error: e.message });
+  });
 
   // Step 2: Add user message to conversation history
   session.messages.push({ role: "user", content: userMessage });
@@ -199,6 +208,11 @@ Return the JSON in a code block.`;
     session.phase = "generated";
     const validation = await validateWorkflow(workflow);
 
+    // Signal the frontend to replace progressive canvas with the final workflow
+    sseManager.push(session.id, "generation_done", {
+      nodeCount: workflow.nodes?.length || 0,
+    });
+
     let finalReply = reply;
     if (!validation.is_valid) {
       finalReply += `\n\n> **Validation Notes:**\n${validation.errors.map((e) => `- ⚠️ ${e}`).join("\n")}`;
@@ -261,6 +275,38 @@ async function saveWorkflow(session) {
     const reply = `❌ Failed to save workflow: ${error.message}\n\nThe workflow JSON is still available above. You can manually import it.`;
     return { reply, phase: "generated", workflow: session.workflow, validation: null };
   }
+}
+
+/**
+ * Runs after each context extraction.
+ * Initializes the intent graph on first call, then resolves newly available intents
+ * and pushes node/edge events to any connected SSE client.
+ * Non-blocking — caller should .catch() it.
+ */
+async function processIntentResolution(session, sessionId) {
+  if (session.phase === "generated" || session.phase === "complete") return;
+
+  // Initialize skeleton on first user message
+  if (!session.intentGraph) {
+    session.intentGraph = initIntentGraph();
+    const skeletonEvents = buildSkeleton(session.intentGraph);
+    for (const evt of skeletonEvents) {
+      sseManager.push(sessionId, evt.type, evt.data);
+    }
+  }
+
+  // Resolve intents that have new context values since last call
+  const newIntents = resolveNewIntents(session.context, session.intentGraph.resolvedIntents);
+  if (newIntents.length === 0) return;
+
+  const events = processNewIntents(session.intentGraph, newIntents);
+  for (const evt of events) {
+    sseManager.push(sessionId, evt.type, evt.data);
+  }
+
+  logger.info(`Intent resolution: ${newIntents.length} new intent(s) for session ${sessionId}`, {
+    intents: newIntents.map((i) => i.intentKey),
+  });
 }
 
 function isConfirmation(message) {
