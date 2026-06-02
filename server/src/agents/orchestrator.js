@@ -186,15 +186,114 @@ async function triggerGeneration(session) {
   logger.info(`Triggering workflow generation for session: ${session.id}`);
 
   const systemPrompt = getSystemPrompt();
-  const generationPrompt = `Based on everything we've discussed, now generate the complete workflow JSON.
+  const ctx = session.context;
 
-Context summary:
-${JSON.stringify(session.context, null, 2)}
+  // Build an explicit required-node checklist from what was gathered
+  const requiredNodes = ['- start node (always first)'];
+  if (ctx.data_collection_steps?.length) {
+    ctx.data_collection_steps.forEach((step) =>
+      requiredNodes.push(`- userInteraction node: "${step}"`)
+    );
+  }
+  if (ctx.api_integrations?.length) {
+    ctx.api_integrations.forEach((api) =>
+      requiredNodes.push(`- apiCall node: "${api}"`)
+    );
+  }
+  if (ctx.decision_criteria?.length) {
+    requiredNodes.push(`- conditional node for eligibility/credit decision (MUST have 2 outputs: [approvedUuid, rejectedUuid])`);
+  }
+  if (ctx.manual_review_needed === true || ctx.manual_review_needed === 'true') {
+    const teams = ctx.teams_for_review?.length ? ctx.teams_for_review : ['Underwriting'];
+    requiredNodes.push(`⚠️  MANDATORY review node — manual_review_needed is TRUE → teams: [{ "value": "${teams[0]}", "label": "${teams[0]}" }]`);
+  }
+  if (ctx.approval_actions?.length) {
+    requiredNodes.push(`- textMessage node on APPROVAL path: "${ctx.approval_actions[0]}"`);
+    requiredNodes.push(`- stop node at end of approval path`);
+  }
+  if (ctx.rejection_actions?.length) {
+    requiredNodes.push(`- textMessage node on REJECTION path: "${ctx.rejection_actions[0]}"`);
+    requiredNodes.push(`- stop node at end of rejection path`);
+  }
+  if (!ctx.approval_actions?.length && !ctx.rejection_actions?.length) {
+    requiredNodes.push('- stop node (end of workflow)');
+  }
 
-Generate a complete, production-ready workflow JSON following the exact format specified in your instructions.
-Include all nodes, edges, positions, and journey metadata.
-Make sure every referenced API, variable, team, and userAction is included in the journey metadata.
-Return the JSON in a code block.`;
+  const generationPrompt = `Generate the complete workflow JSON now based on everything discussed.
+
+=== GATHERED REQUIREMENTS ===
+${JSON.stringify(ctx, null, 2)}
+
+=== REQUIRED NODES — every item below MUST appear in the output ===
+${requiredNodes.join('\n')}
+
+=== FORMAT RULES — these are non-negotiable; wrong format breaks the workflow engine ===
+
+RULE 1 — CONDITIONAL nodes must have EXACTLY 2 outputs and use {value,label} for all fields.
+
+  COMPLETE correct conditional node example:
+  {
+    "uuid": "cond-abc123",
+    "type": "conditional",
+    "name": "Check Eligibility",
+    "condition_type": { "value": "WF", "label": "WF" },
+    "variable": { "value": "credit_score", "label": "credit_score" },
+    "comparator_type": { "value": "greater_than", "label": "greater_than" },
+    "comparator": "700",
+    "outputs": ["approved-uuid", "rejected-uuid"]
+  }
+  Then edges MUST be:
+    { "source": "cond-abc123", "sourceHandle": "a", "target": "approved-uuid", "targetHandle": null }
+    { "source": "cond-abc123", "sourceHandle": "b", "target": "rejected-uuid", "targetHandle": null }
+
+  outputs[0] = true/approved path  →  sourceHandle "a"
+  outputs[1] = false/rejected path →  sourceHandle "b"
+  A conditional with only 1 output is INVALID.
+
+RULE 2 — userInteraction actions must be {value, label} objects, never plain strings.
+
+  COMPLETE correct userInteraction node example:
+  {
+    "uuid": "collect-abc123",
+    "type": "userInteraction",
+    "name": "Collect User Details",
+    "actions": [{ "value": "collect_user_details", "label": "Collect User Details" }],
+    "enable_payload": true,
+    "enable_extraction": true,
+    "outputs": ["next-uuid"]
+  }
+
+  ✗ WRONG: "actions": ["collect_user_details"]
+  ✓ RIGHT: "actions": [{ "value": "collect_user_details", "label": "Collect User Details" }]
+
+RULE 3 — apiCall node: api_call must be ONLY { "value", "label" }. No extra fields allowed.
+
+  ✗ WRONG: "api_call": "CDE"
+  ✗ WRONG: "api_call": { "value": "CDE", "label": "CDE", "url": "...", "method": "POST", "headers": {} }
+  ✓ RIGHT: "api_call": { "value": "CDE", "label": "CDE" }
+
+  Use "parameters" at the node level for any request body: "parameters": "{}"
+
+RULE 4 — ALL other reference fields use { "value", "label" } — never plain strings.
+  condition_type, variable, comparator_type, template_frequency, delay_type,
+  item_type, sub_process, process_name — all must be { "value": "...", "label": "..." }
+
+RULE 5 — EVERY edge must have sourceHandle and targetHandle.
+  ✗ WRONG: { "source": "a", "target": "b" }
+  ✓ RIGHT: { "source": "a", "sourceHandle": "b", "target": "b", "targetHandle": null }
+  Non-conditional edges always use sourceHandle "b".
+
+RULE 6 — "positions" must exist and contain EVERY node uuid.
+  Layout: start at x:100, add x+250 per step.
+  Branches: approval path y-150 above main, rejection path y+150 below main.
+
+RULE 7 — journey metadata must list everything referenced in nodes:
+  "apiCalls"    → every api_call.value used in apiCall nodes
+  "variables"   → every variable.value used anywhere
+  "teams"       → every team.value in review nodes
+  "userActions" → every action.value in userInteraction nodes
+
+Return: a 2–3 sentence explanation of the design, then the complete JSON in a \`\`\`json code block.`;
 
   session.messages.push({ role: "user", content: generationPrompt });
 
@@ -310,9 +409,31 @@ async function processIntentResolution(session, sessionId) {
 }
 
 function isConfirmation(message) {
-  const confirmWords = ["yes", "correct", "right", "go ahead", "proceed", "looks good", "perfect", "generate", "build"];
-  const lower = message.toLowerCase();
-  return confirmWords.some((w) => lower.includes(w));
+  const lower = message.toLowerCase().trim();
+
+  // Negation check first — these phrases override any positive match
+  const negations = [
+    'not right', "isn't right", "is not right", 'incorrect', 'not correct',
+    'no,', 'no.', 'no!', 'nope', 'nah',
+    'change', 'modify', 'update', 'different', 'wrong', 'actually',
+    'but ', 'however', 'except', 'instead', 'add ', 'remove ', 'also ',
+  ];
+  if (negations.some((n) => lower.includes(n))) return false;
+
+  // Whole-word / phrase positive matches (regex word boundaries prevent partial hits)
+  // Note: avoid standalone "correct" and "right" — they are used as verbs too ("correct the salary", "that's not right")
+  const confirmPatterns = [
+    /\byes\b/, /\bya\b/, /\byep\b/, /\byeah\b/,
+    /\bok\b/, /\bokay\b/, /\bsure\b/,
+    /\bthat'?s correct\b/, /\bthat is correct\b/,
+    /\bthat'?s right\b/, /\bthat is right\b/,
+    /\bconfirmed?\b/,
+    /\bgo ahead\b/, /\bproceed\b/,
+    /\blooks good\b/, /\ball good\b/, /\bperfect\b/,
+    /\bsounds good\b/, /\bexactly\b/,
+    /\bgenerate\b/, /\bbuild it\b/, /\bcreate it\b/,
+  ];
+  return confirmPatterns.some((p) => p.test(lower));
 }
 
 module.exports = {

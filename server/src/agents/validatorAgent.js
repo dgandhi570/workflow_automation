@@ -124,6 +124,107 @@ function localValidate(workflow) {
     warnings.push("Workflow has fewer than 2 nodes — likely incomplete.");
   }
 
+  // ── Conditional node checks ──────────────────────────────────────────────
+  for (const node of nodes) {
+    if (node.type === "conditional") {
+      const outputCount = Array.isArray(node.outputs) ? node.outputs.length : 0;
+      if (outputCount !== 2) {
+        errors.push(
+          `Conditional node "${node.name || node.uuid}" must have exactly 2 outputs (true/false paths) — found ${outputCount}.`
+        );
+      }
+    }
+  }
+
+  // ── {value, label} format checks ─────────────────────────────────────────
+  // These fields must be objects like { value: "...", label: "..." }, never plain strings.
+  const valueLabelFields = {
+    apiCall:        ["api_call"],
+    conditional:    ["condition_type", "variable", "comparator_type"],
+    userInteraction:["actions"],       // actions is an array — each item must be {value,label}
+    textMessage:    ["template_frequency"],
+    review:         [],                // teams array — items must be {value,label}
+    setVariable:    ["variable", "value_type"],
+    delay:          ["delay_type"],
+    wait_for_event: ["item_type"],
+    triggerProcess: ["process_name", "sub_process"],
+  };
+
+  for (const node of nodes) {
+    const fields = valueLabelFields[node.type] || [];
+    for (const field of fields) {
+      const val = node[field];
+      if (val === undefined || val === null) continue; // absence handled elsewhere
+      if (field === "actions") {
+        // actions is an array of {value,label}
+        if (!Array.isArray(val) || val.length === 0) {
+          warnings.push(
+            `userInteraction node "${node.name || node.uuid}" has no actions array — the customer journey step won't have a defined action.`
+          );
+        } else {
+          val.forEach((item, i) => {
+            if (typeof item !== "object" || !item.value) {
+              warnings.push(
+                `userInteraction node "${node.name || node.uuid}" actions[${i}] must be { value, label }, got: ${JSON.stringify(item)}`
+              );
+            }
+          });
+        }
+      } else if (typeof val === "string") {
+        warnings.push(
+          `Node "${node.name || node.uuid}" field "${field}" must be { "value": "...", "label": "..." } but is a plain string ("${val}"). This will break the export.`
+        );
+      }
+    }
+
+    // review: teams items must be {value,label}
+    if (node.type === "review" && Array.isArray(node.teams)) {
+      node.teams.forEach((t, i) => {
+        if (typeof t !== "object" || !t.value) {
+          warnings.push(
+            `Review node "${node.name || node.uuid}" teams[${i}] must be { value, label }, got: ${JSON.stringify(t)}`
+          );
+        }
+      });
+    }
+  }
+
+  // ── userInteraction without actions at all ────────────────────────────────
+  for (const node of nodes) {
+    if (node.type === "userInteraction" && !node.actions) {
+      warnings.push(
+        `userInteraction node "${node.name || node.uuid}" is missing the "actions" array.`
+      );
+    }
+  }
+
+  // ── Edge format checks ───────────────────────────────────────────────────
+  const edges = workflow.edges || [];
+  const edgesMissingSourceHandle = edges.filter(
+    (e) => e.sourceHandle === undefined || e.sourceHandle === null
+  );
+  if (edgesMissingSourceHandle.length > 0) {
+    warnings.push(
+      `${edgesMissingSourceHandle.length} edge(s) are missing "sourceHandle". ` +
+      `Use "b" for standard edges and "a"/"b" for conditional true/false paths. ` +
+      `The visual editor will route connections incorrectly without this.`
+    );
+  }
+
+  // ── Positions check ──────────────────────────────────────────────────────
+  if (!workflow.positions || Object.keys(workflow.positions).length === 0) {
+    warnings.push(
+      `"positions" object is missing or empty. Every node needs an {x, y} position for the visual editor.`
+    );
+  } else {
+    const missingPositions = nodes.filter((n) => !workflow.positions[n.uuid]);
+    if (missingPositions.length > 0) {
+      warnings.push(
+        `${missingPositions.length} node(s) are missing from "positions": ${missingPositions.map((n) => n.name || n.uuid).join(", ")}`
+      );
+    }
+  }
+
   return {
     is_valid: errors.length === 0,
     errors,

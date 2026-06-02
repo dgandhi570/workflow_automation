@@ -37,6 +37,34 @@ async function extractContext(userMessage, currentContext = {}) {
       }
     }
 
+    // Sanitize: strip junk values the small extraction model sometimes returns.
+    // Patterns to remove:
+    //   - literal "null" / "undefined" / "" strings
+    //   - schema type annotations like "string or null", "array of strings describing..."
+    //   - arrays containing only the above junk values
+    const isJunkString = (v) =>
+      !v ||
+      v === 'null' ||
+      v === 'undefined' ||
+      v === 'string or null' ||
+      /^string\s+or\s+null/i.test(v) ||
+      /^array\s+of\s+/i.test(v) ||
+      /^boolean\s+or\s+null/i.test(v);
+
+    for (const key of Object.keys(merged)) {
+      const val = merged[key];
+      if (typeof val === 'string' && isJunkString(val)) {
+        delete merged[key];
+      } else if (Array.isArray(val)) {
+        const cleaned = val.filter((v) => typeof v === 'string' && !isJunkString(v));
+        if (cleaned.length === 0) {
+          delete merged[key];
+        } else {
+          merged[key] = cleaned;
+        }
+      }
+    }
+
     logger.info("ExtractionAgent: Context updated", { keys: Object.keys(merged) });
     return merged;
   } catch (error) {
@@ -83,10 +111,23 @@ function getMissingInfo(context) {
     { key: "rejection_actions", question: "What happens when the application is rejected? (reason shown, re-apply option, etc.)" },
   ];
 
+  const isJunk = (v) =>
+    !v ||
+    v === 'null' ||
+    v === 'undefined' ||
+    /^string\s+or\s+null/i.test(v) ||
+    /^array\s+of\s+/i.test(v) ||
+    /^boolean\s+or\s+null/i.test(v);
+
   const missing = [];
   for (const check of checks) {
     const val = context[check.key];
-    if (!val || (Array.isArray(val) && val.length === 0)) {
+    const isEmpty =
+      val === null ||
+      val === undefined ||
+      (typeof val === 'string' && (val.trim() === '' || isJunk(val))) ||
+      (Array.isArray(val) && (val.length === 0 || val.every((v) => isJunk(String(v)))));
+    if (isEmpty) {
       missing.push(check.question);
     }
   }

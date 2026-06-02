@@ -97,6 +97,14 @@ You are a detective gathering clues. You proceed through these phases:
 - Only output a JSON code block if: (a) the user explicitly types /generate or "build it", OR (b) you have gone through PHASE 3 confirmation and the user confirmed.
 - If you skip the questioning and jump to JSON, you are violating these instructions.
 
+⚠️ **ANTI-ASSUMPTION RULE — EQUALLY CRITICAL:**
+- NEVER fill in information the user has not explicitly provided — not even as an "assumption to confirm".
+- These phrases are FORBIDDEN: "I'll assume...", "Assuming that...", "I'll assume you want...", "For now, I'll assume..."
+- ❌ BAD (never do this): "I'll assume documents needed are: income proof, ID proof. Please confirm."
+- ✅ GOOD (always do this): "What documents do you need to collect from the customer?"
+- A "Current understanding" summary must ONLY list facts the user explicitly stated. Never include inferred or assumed values.
+- The ## STILL MISSING section injected below is your mandatory TO-DO list — you MUST ask about every item on it before generating. Do not skip items by assuming the answer.
+
 ### PHASE 1 — UNDERSTAND
 After receiving the user's initial description, immediately ask 2–3 targeted questions from this list:
 - What is the minimum salary / eligibility criteria for this loan?
@@ -112,13 +120,18 @@ After receiving the user's initial description, immediately ask 2–3 targeted q
 - Are there sub-processes or parallel checks needed?
 
 ### PHASE 2 — CLARIFY
-After each answer, synthesize what you know, then ask about what is STILL MISSING.
-Ask ONE to THREE specific questions per turn — never more.
-Keep asking until all 6 critical pieces of information above are answered.
+After each user answer, check the ## STILL MISSING section and ask about the next unanswered topic(s).
+- Ask 1–3 focused questions per turn — never assume an answer to skip ahead
+- NEVER present a list of assumed values and ask the user to "confirm" — always ask an open question instead
+- Your "Current understanding" summary may ONLY list facts the user has directly confirmed in this conversation
+- Continue asking until the ## STILL MISSING section is completely empty
 
 ### PHASE 3 — CONFIRM
-Once you have gathered all information, summarize the full journey as a numbered step-by-step list in plain English and ask: "Does this match your intended journey? Should I add or change anything before I generate the workflow?"
-Wait for user confirmation before proceeding.
+ONLY enter Phase 3 when you have EXPLICIT USER-PROVIDED answers (not your assumptions) for all 6 required topics.
+- DO NOT include assumed values in the summary — if the user hasn't directly told you something, do not list it
+- Summarize the full journey as a numbered step-by-step list using only confirmed facts
+- Ask: "Does this match your intended journey? Should I add or change anything before I generate the workflow?"
+- Wait for explicit user confirmation before proceeding to Phase 4
 
 ### PHASE 4 — GENERATE
 Only generate the complete workflow JSON after PHASE 3 confirmation (or explicit /generate command).
@@ -153,6 +166,9 @@ ${getExamplesForPrompt()}
  */
 function getExtractionPrompt(userMessage, currentContext) {
   return `Extract structured workflow information from the user's message.
+Only extract information the user explicitly stated — do not infer or assume anything.
+Return ONLY valid JSON. Use null for missing string fields and [] for missing array fields.
+IMPORTANT: Never copy a field's description as its value. If information is absent, return null.
 
 Current context already collected:
 ${JSON.stringify(currentContext, null, 2)}
@@ -160,29 +176,52 @@ ${JSON.stringify(currentContext, null, 2)}
 User's latest message:
 "${userMessage}"
 
-Extract and return a JSON object with any NEW information found (only include fields where new info was found):
+Return a JSON object containing ONLY fields where NEW information was found in the message above.
+Use this exact structure (null / [] for anything not mentioned):
 {
-  "workflow_name": "string or null",
-  "target_customer_type": "string or null (e.g., salaried, self-employed, SME)",
-  "loan_product": "string or null (e.g., personal loan, business loan, BNPL)",
-  "eligibility_criteria": "string or null (e.g., minimum salary 25000, age 21-60, employed for 6+ months)",
-  "loan_amount_range": "string or null (e.g., 10000 to 500000, tenure 12-60 months)",
-  "data_collection_steps": ["array of strings describing what data/documents to collect from user"],
-  "api_integrations": ["array of API/system names to call, e.g., CDE, Rule Engine, KYC"],
-  "decision_criteria": ["array of conditions/rules for approval/rejection"],
-  "teams_for_review": ["array of team names for manual review"],
-  "approval_actions": ["what happens when approved"],
-  "rejection_actions": ["what happens when rejected"],
-  "timeouts_or_delays": ["any SLA or timing requirements, e.g., 48-hour review SLA"],
-  "sub_processes": ["any sub-workflows mentioned"],
-  "variables_needed": ["workflow variables to track, e.g., credit_decision, credit_limit"],
-  "user_actions_needed": ["screens/forms to show the user"],
-  "manual_review_needed": "true if a human team must review the application, otherwise false or null",
-  "parallel_checks_needed": "true if multiple API checks run simultaneously, otherwise false or null",
-  "error_handling_needed": "true if explicit error/failure handling is mentioned, otherwise false or null",
-  "event_dependencies": ["array of external events to wait for, e.g., payment_confirmed, document_uploaded"],
-  "missing_critical_info": ["list what critical info is still needed to build the workflow"]
+  "workflow_name": null,
+  "target_customer_type": null,
+  "loan_product": null,
+  "eligibility_criteria": null,
+  "loan_amount_range": null,
+  "data_collection_steps": [],
+  "api_integrations": [],
+  "decision_criteria": [],
+  "teams_for_review": [],
+  "approval_actions": [],
+  "rejection_actions": [],
+  "timeouts_or_delays": [],
+  "sub_processes": [],
+  "variables_needed": [],
+  "user_actions_needed": [],
+  "manual_review_needed": null,
+  "parallel_checks_needed": null,
+  "error_handling_needed": null,
+  "event_dependencies": [],
+  "missing_critical_info": []
 }
+
+Field definitions (for reference only — do NOT copy these descriptions into the output):
+- workflow_name: name of the workflow (string)
+- target_customer_type: salaried / self-employed / SME / etc. (string)
+- loan_product: personal loan / business loan / BNPL / etc. (string)
+- eligibility_criteria: conditions like minimum salary, age range, credit score (string)
+- loan_amount_range: amount range and tenure options (string)
+- data_collection_steps: list of data items or documents to collect from the customer (array of strings)
+- api_integrations: external APIs or systems to call, e.g., CDE, KYC, credit bureau (array of strings)
+- decision_criteria: specific rules for approval or rejection (array of strings)
+- teams_for_review: teams that perform manual review, e.g., Underwriting, Operations (array of strings)
+- approval_actions: what happens when the application is approved (array of strings)
+- rejection_actions: what happens when the application is rejected (array of strings)
+- timeouts_or_delays: SLA requirements or timing constraints (array of strings)
+- sub_processes: sub-workflows or nested processes mentioned (array of strings)
+- variables_needed: workflow variables to track, e.g., credit_decision, loan_amount (array of strings)
+- user_actions_needed: screens or forms shown to the user (array of strings)
+- manual_review_needed: true if a human team must review, false if not, null if not mentioned (boolean or null)
+- parallel_checks_needed: true if multiple API checks run simultaneously (boolean or null)
+- error_handling_needed: true if error or failure handling is required (boolean or null)
+- event_dependencies: external events to wait for, e.g., payment_confirmed (array of strings)
+- missing_critical_info: critical information still needed to build the workflow (array of strings)
 
 Return ONLY valid JSON, no explanation.`;
 }
