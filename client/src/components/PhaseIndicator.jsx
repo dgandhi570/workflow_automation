@@ -1,79 +1,67 @@
 import React from "react";
 
 const PHASES = [
-  { key: "gathering", label: "Gathering", icon: "🔍" },
-  { key: "confirming", label: "Confirming", icon: "✓" },
-  { key: "generated", label: "Generated", icon: "⚡" },
-  { key: "complete", label: "Saved", icon: "✅" },
+  { key:"gathering",  label:"Gathering",  gradient:"linear-gradient(135deg,#4f46e5,#7c3aed)", color:"#4f46e5" },
+  { key:"confirming", label:"Confirming", gradient:"linear-gradient(135deg,#f59e0b,#f97316)", color:"#d97706" },
+  { key:"generated",  label:"Generated",  gradient:"linear-gradient(135deg,#10b981,#14b8a6)", color:"#059669" },
+  { key:"complete",   label:"Saved",      gradient:"linear-gradient(135deg,#10b981,#14b8a6)", color:"#059669" },
 ];
-
-const PHASE_COLORS = {
-  idle: "#64748b",
-  gathering: "#6366f1",
-  confirming: "#f59e0b",
-  generated: "#10b981",
-  generating_failed: "#ef4444",
-  complete: "#10b981",
-};
 
 export default function PhaseIndicator({ phase }) {
   if (!phase || phase === "idle") return null;
-
-  const currentIndex = PHASES.findIndex((p) => p.key === phase);
-  const color = PHASE_COLORS[phase] || "#6366f1";
+  const currentIndex = PHASES.findIndex(p => p.key === phase);
 
   return (
-    <div style={{
-      display: "flex",
-      alignItems: "center",
-      gap: "4px",
-      padding: "4px 12px",
-    }}>
+    <div style={{ display:"flex", alignItems:"center" }}>
       {PHASES.map((p, i) => {
         const isActive = p.key === phase;
-        const isDone = i < currentIndex;
+        const isDone   = i < currentIndex;
         const isFuture = i > currentIndex;
 
         return (
           <React.Fragment key={p.key}>
             <div style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              opacity: isFuture ? 0.35 : 1,
+              display:"flex", alignItems:"center", gap:"6px",
+              opacity: isFuture ? 0.45 : 1,
+              transition:"all var(--transition-base)",
             }}>
+              {/* Circle */}
               <div style={{
-                width: "20px",
-                height: "20px",
-                borderRadius: "50%",
-                background: isActive ? color : isDone ? "#10b981" : "var(--bg-hover)",
-                border: isActive ? `2px solid ${color}` : "2px solid transparent",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: "10px",
-                transition: "all 0.3s",
-                boxShadow: isActive ? `0 0 8px ${color}55` : "none",
+                width:"22px", height:"22px", borderRadius:"50%",
+                display:"flex", alignItems:"center", justifyContent:"center",
+                fontSize:"10px", fontWeight:"700", flexShrink:0,
+                background: isDone
+                  ? "linear-gradient(135deg,#10b981,#14b8a6)"
+                  : isActive
+                  ? p.gradient
+                  : "var(--bg-elevated)",
+                border: isFuture ? "1.5px solid var(--border-strong)" : "none",
+                color: (isDone || isActive) ? "#fff" : "var(--text-muted)",
+                boxShadow: isActive ? `0 2px 10px ${p.color}40` : isDone ? "0 2px 6px rgba(16,185,129,0.3)" : "none",
+                transition:"all var(--transition-base)",
               }}>
                 {isDone ? "✓" : i + 1}
               </div>
+              {/* Label */}
               <span style={{
-                fontSize: "11px",
-                color: isActive ? "var(--text-primary)" : isDone ? "#10b981" : "var(--text-muted)",
+                fontSize:"11px",
                 fontWeight: isActive ? "600" : "400",
-                whiteSpace: "nowrap",
+                color: isDone ? "var(--success)" : isActive ? p.color : "var(--text-muted)",
+                whiteSpace:"nowrap",
               }}>
                 {p.label}
               </span>
             </div>
+
+            {/* Connector */}
             {i < PHASES.length - 1 && (
               <div style={{
-                flex: 1,
-                height: "1px",
-                background: isDone ? "#10b981" : "var(--border)",
-                minWidth: "16px",
-                maxWidth: "32px",
-                transition: "all 0.3s",
+                width:"20px", height:"2px", margin:"0 6px",
+                borderRadius:"2px", flexShrink:0,
+                background: isDone
+                  ? "linear-gradient(90deg, #10b981, rgba(16,185,129,0.4))"
+                  : "var(--border-strong)",
+                transition:"background var(--transition-slow)",
               }} />
             )}
           </React.Fragment>

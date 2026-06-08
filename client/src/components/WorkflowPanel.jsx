@@ -4,24 +4,28 @@ import { workflowApi } from "../services/api";
 
 const styles = {
   panel: {
-    width: "380px",
+    width: "420px",
     flexShrink: 0,
-    background: "var(--bg-secondary)",
-    borderLeft: "1px solid var(--border)",
+    background: "var(--bg-primary)",
+    borderLeft: "1px solid var(--border-strong)",
     display: "flex",
     flexDirection: "column",
     overflow: "hidden",
+    position: "relative",
+    boxShadow: "-2px 0 12px rgba(79,70,229,0.05)",
   },
   header: {
-    padding: "16px 18px",
-    borderBottom: "1px solid var(--border)",
+    padding: "14px 18px",
+    borderBottom: "1px solid var(--border-strong)",
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    background: "var(--bg-secondary)",
+    boxShadow: "var(--shadow-xs)",
   },
   title: {
     fontSize: "13px",
-    fontWeight: "600",
+    fontWeight: "700",
     color: "var(--text-primary)",
     display: "flex",
     alignItems: "center",
@@ -29,12 +33,13 @@ const styles = {
   },
   badge: (color) => ({
     fontSize: "10px",
-    padding: "2px 8px",
+    padding: "2px 9px",
     borderRadius: "20px",
-    background: `rgba(${color}, 0.15)`,
-    border: `1px solid rgba(${color}, 0.3)`,
+    background: `rgba(${color}, 0.1)`,
+    border: `1px solid rgba(${color}, 0.22)`,
     color: `rgb(${color})`,
-    fontWeight: "500",
+    fontWeight: "700",
+    letterSpacing: "0.2px",
   }),
   content: {
     flex: 1,
@@ -153,45 +158,49 @@ const styles = {
     gap: "3px",
   },
   footer: {
-    padding: "14px 16px",
-    borderTop: "1px solid var(--border)",
+    padding: "12px 16px",
+    borderTop: "1px solid var(--border-strong)",
     display: "flex",
     gap: "8px",
+    background: "var(--bg-secondary)",
   },
   btn: (variant) => ({
     flex: variant === "primary" ? 2 : 1,
     padding: "9px",
     borderRadius: "var(--radius-sm)",
-    border: variant === "primary" ? "none" : "1px solid var(--border)",
-    background: variant === "primary" ? "var(--accent)" : "transparent",
+    border: variant === "primary" ? "none" : "1px solid var(--border-strong)",
+    background: variant === "primary"
+      ? "var(--gradient-brand)"
+      : "var(--bg-elevated)",
     color: variant === "primary" ? "#fff" : "var(--text-secondary)",
     cursor: "pointer",
     fontSize: "12px",
-    fontWeight: "500",
-    transition: "all 0.15s",
+    fontWeight: "600",
+    transition: "all var(--transition-fast)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     gap: "5px",
+    boxShadow: variant === "primary" ? "var(--shadow-brand)" : "none",
   }),
 };
 
 const NODE_COLORS = {
   start: "#10b981",
   stop: "#ef4444",
-  conditional: "#6366f1",
-  apiCall: "#f59e0b",
+  conditional: "#4f46e5",
+  apiCall: "#0ea5e9",
   userInteraction: "#f97316",
   setVariable: "#94a3b8",
   textMessage: "#64748b",
   review: "#10b981",
-  delay: "#a78bfa",
+  delay: "#fb923c",
   split: "#84cc16",
   join: "#fb923c",
   error: "#ec4899",
   timeout: "#ec4899",
   triggerProcess: "#e2e8f0",
-  wait_for_event: "#fbbf24",
+  wait_for_event: "#d97706",
 };
 
 export default function WorkflowPanel({ workflow, progressiveWorkflow, validation, isSaving, onSave }) {
@@ -210,17 +219,99 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
   }, [isProgressive, progressiveWorkflow?.nodes?.length]);
 
   if (!displayWorkflow) {
+    const NODE_PREVIEW = [
+      { label:"Start",        color:"#10b981", gradient:"linear-gradient(135deg,#10b981,#14b8a6)" },
+      { label:"Collect Info", color:"#f97316", gradient:"linear-gradient(135deg,#f97316,#f59e0b)" },
+      { label:"API Check",    color:"#0ea5e9", gradient:"linear-gradient(135deg,#0ea5e9,#14b8a6)" },
+      { label:"Decision",     color:"#4f46e5", gradient:"linear-gradient(135deg,#4f46e5,#7c3aed)" },
+      { label:"Approve",      color:"#10b981", gradient:"linear-gradient(135deg,#10b981,#14b8a6)" },
+      { label:"Reject",       color:"#f43f5e", gradient:"linear-gradient(135deg,#f43f5e,#ec4899)" },
+    ];
     return (
       <div style={styles.panel}>
-        <div style={styles.header}>
-          <span style={styles.title}>
-            <span>📋</span> Workflow Preview
+        {/* Panel header with gradient accent */}
+        <div style={{
+          ...styles.header,
+          background:"var(--gradient-brand)",
+          border:"none",
+        }}>
+          <span style={{ ...styles.title, color:"#fff" }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+            Workflow Preview
+          </span>
+          <span style={{ fontSize:"10px", color:"rgba(255,255,255,0.6)", fontFamily:"var(--font-mono)", background:"rgba(255,255,255,0.12)", padding:"2px 8px", borderRadius:"20px" }}>
+            waiting…
           </span>
         </div>
-        <div style={styles.emptyState}>
-          <div style={styles.emptyIcon}>◈</div>
-          <div style={{ fontWeight: "600", color: "var(--text-secondary)" }}>Canvas is ready</div>
-          <div style={{ fontSize: "12px" }}>Nodes will appear here as you answer the AI's questions.</div>
+
+        {/* Empty state */}
+        <div style={{ flex:1, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:"28px 24px", position:"relative", overflow:"hidden" }}>
+          {/* Soft radial gradient bg */}
+          <div style={{ position:"absolute", inset:0, background:"radial-gradient(ellipse at 50% 40%, rgba(79,70,229,0.05) 0%, transparent 70%)", pointerEvents:"none" }} />
+          {/* Dot grid */}
+          <div style={{ position:"absolute", inset:0, backgroundImage:"radial-gradient(circle, rgba(79,70,229,0.07) 1px, transparent 1px)", backgroundSize:"22px 22px", pointerEvents:"none" }} />
+
+          {/* Floating icon */}
+          <div style={{ position:"relative", marginBottom:"24px", animation:"float 4s ease-in-out infinite" }}>
+            <div style={{ position:"absolute", inset:"-18px", borderRadius:"50%", border:"1.5px solid rgba(79,70,229,0.12)", animation:"ripple 3s ease-out infinite" }} />
+            <div style={{ position:"absolute", inset:"-18px", borderRadius:"50%", border:"1.5px solid rgba(124,58,237,0.08)", animation:"ripple 3s ease-out 1.2s infinite" }} />
+            <div style={{
+              width:"64px", height:"64px", borderRadius:"20px",
+              background:"var(--gradient-brand)",
+              display:"flex", alignItems:"center", justifyContent:"center",
+              boxShadow:"var(--shadow-brand), 0 8px 24px rgba(79,70,229,0.2)",
+            }}>
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>
+              </svg>
+            </div>
+          </div>
+
+          {/* Heading */}
+          <div style={{ fontSize:"16px", fontWeight:"800", color:"var(--text-primary)", marginBottom:"6px", letterSpacing:"-0.3px" }}>
+            Canvas is ready
+          </div>
+          <div style={{ fontSize:"12.5px", color:"var(--text-muted)", lineHeight:"1.7", maxWidth:"210px", margin:"0 auto 24px", textAlign:"center" }}>
+            Nodes will appear here as you answer the AI's questions.
+          </div>
+
+          {/* Node type preview */}
+          <div style={{ width:"100%", marginBottom:"20px" }}>
+            <p style={{ fontSize:"10px", fontWeight:"600", color:"var(--text-muted)", textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:"10px", textAlign:"center" }}>
+              Node types you'll get
+            </p>
+            <div style={{ display:"flex", flexWrap:"wrap", gap:"6px", justifyContent:"center" }}>
+              {NODE_PREVIEW.map(n => (
+                <div key={n.label} style={{
+                  display:"flex", alignItems:"center", gap:"6px",
+                  background:"var(--bg-secondary)", border:"1px solid var(--border-strong)",
+                  borderRadius:"var(--radius-sm)", padding:"5px 10px",
+                  fontSize:"11.5px", fontWeight:"500", color:"var(--text-secondary)",
+                  boxShadow:"var(--shadow-xs)",
+                }}>
+                  <div style={{ width:"8px", height:"8px", borderRadius:"50%", background:n.gradient, flexShrink:0, boxShadow:`0 1px 4px ${n.color}50` }} />
+                  {n.label}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Feature pills */}
+          <div style={{ display:"flex", gap:"8px", flexWrap:"wrap", justifyContent:"center" }}>
+            {[["⚡","Live preview"],["🔗","Auto-wired edges"],["📐","Zone layout"]].map(([icon,label]) => (
+              <div key={label} style={{
+                display:"flex", alignItems:"center", gap:"5px",
+                fontSize:"11px", fontWeight:"500",
+                background:"var(--accent-dim)", border:"1px solid var(--accent-border)",
+                color:"var(--indigo)", borderRadius:"20px", padding:"4px 11px",
+              }}>
+                <span>{icon}</span> {label}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -274,39 +365,58 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
 
   return (
     <div style={styles.panel}>
-      <div style={styles.header}>
-        <span style={styles.title}>
-          <span>{isProgressive ? "⚙" : "📋"}</span>
-          {isProgressive
-            ? (journey?.name || "Building Workflow…")
-            : (journey?.name || "Workflow")}
+      <div style={{
+        ...styles.header,
+        background: isProgressive ? "linear-gradient(135deg,#7c3aed,#a855f7)" : "var(--gradient-brand)",
+        border:"none",
+      }}>
+        <span style={{ ...styles.title, color:"#fff", fontSize:"13px" }}>
+          <span>{isProgressive ? "⚙" : "✦"}</span>
+          {isProgressive ? (journey?.name || "Building Workflow…") : (journey?.name || "Workflow")}
         </span>
-        <span style={styles.badge(isProgressive ? "167, 139, 250" : "99, 102, 241")}>
-          {isProgressive
-            ? `${realNodes.length} nodes · building`
-            : `${realNodes.length} nodes`}
+        <span style={{
+          fontSize:"10px", fontWeight:"700",
+          background:"rgba(255,255,255,0.18)", border:"1px solid rgba(255,255,255,0.25)",
+          color:"#fff", padding:"2px 9px", borderRadius:"20px", letterSpacing:"0.2px",
+        }}>
+          {isProgressive ? `${realNodes.length} nodes · building` : `${realNodes.length} nodes`}
         </span>
       </div>
 
       {/* Progressive build status bar */}
       {isProgressive && (
         <div style={{
-          padding: "6px 16px",
-          background: "rgba(167,139,250,0.06)",
-          borderBottom: "1px solid rgba(167,139,250,0.15)",
-          fontSize: "11px",
-          color: "#a78bfa",
-          display: "flex",
-          alignItems: "center",
-          gap: "6px",
+          padding: "7px 18px",
+          background: "linear-gradient(90deg, rgba(79,70,229,0.04) 0%, rgba(99,102,241,0.02) 100%)",
+          borderBottom: "1px solid rgba(79,70,229,0.15)",
+          fontSize: "11px", fontWeight: "500",
+          color: "var(--accent)",
+          display: "flex", alignItems: "center", gap: "8px",
         }}>
-          <span style={{ animation: "spin 1.5s linear infinite", display: "inline-block" }}>◌</span>
-          Mapping intents to nodes in real-time · confirm when ready to generate
+          <span style={{
+            width: "14px", height: "14px",
+            border: "2px solid rgba(79,70,229,0.2)",
+            borderTop: "2px solid var(--accent)",
+            borderRadius: "50%",
+            display: "inline-block",
+            animation: "spin 0.9s linear infinite",
+            flexShrink: 0,
+          }} />
+          Mapping intents to nodes in real-time
+          <span style={{ color: "rgba(79,70,229,0.4)", marginLeft: "auto", fontWeight: "400" }}>
+            confirm when ready
+          </span>
         </div>
       )}
 
       {/* Tabs */}
-      <div style={{ display: "flex", borderBottom: "1px solid var(--border)", padding: "0 16px" }}>
+      <div style={{
+        display: "flex",
+        borderBottom: "1px solid var(--border)",
+        padding: "0 14px",
+        background: "var(--bg-secondary)",
+        gap: "2px",
+      }}>
         {tabs.map((tab) => (
           <button
             key={tab}
@@ -316,14 +426,17 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
               border: "none",
               color: activeTab === tab ? "var(--accent-light)" : "var(--text-muted)",
               borderBottom: activeTab === tab ? "2px solid var(--accent)" : "2px solid transparent",
-              padding: "8px 12px",
+              padding: "9px 12px",
               cursor: "pointer",
-              fontSize: "12px",
+              fontSize: "11.5px",
               fontWeight: activeTab === tab ? "600" : "400",
               textTransform: "capitalize",
-              transition: "all 0.15s",
+              transition: "all var(--transition-fast)",
               marginBottom: "-1px",
+              letterSpacing: "0.1px",
             }}
+            onMouseEnter={e => { if (activeTab !== tab) e.currentTarget.style.color = "var(--text-secondary)"; }}
+            onMouseLeave={e => { if (activeTab !== tab) e.currentTarget.style.color = "var(--text-muted)"; }}
           >
             {tab}
           </button>
@@ -383,7 +496,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
                 <div style={styles.sectionTitle}>👥 Teams</div>
                 <div style={styles.tagList}>
                   {journey.teams.map((t, i) => (
-                    <span key={i} style={styles.tag("99, 102, 241")}>
+                    <span key={i} style={styles.tag("245, 158, 11")}>
                       {typeof t === "string" ? t : t.label || t.value}
                     </span>
                   ))}
@@ -430,7 +543,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
                 <div key={i} style={{
                   ...styles.nodeItem(node.type),
                   opacity: isPlaceholder ? 0.4 : 1,
-                  border: isInferring ? "1px dashed rgba(167,139,250,0.4)" : "1px solid var(--border)",
+                  border: isInferring ? "1px dashed rgba(79,70,229,0.3)" : "1px solid var(--border)",
                 }}>
                   <div style={{
                     ...styles.nodeDot(NODE_COLORS[node.type] || "#64748b"),
@@ -447,7 +560,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
                     </div>
                     <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
                       {isPlaceholder ? "TBD" : node.type}
-                      {isInferring && <span style={{ color: "#a78bfa", marginLeft: "4px" }}>· inferring</span>}
+                      {isInferring && <span style={{ color: "var(--accent)", marginLeft: "4px" }}>· inferring</span>}
                     </div>
                   </div>
                   {!isPlaceholder && node.outputs?.length > 0 && (
