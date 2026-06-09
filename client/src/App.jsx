@@ -6,13 +6,14 @@ import WorkflowPanel from "./components/WorkflowPanel";
 import PhaseIndicator from "./components/PhaseIndicator";
 import StarterPrompts from "./components/StarterPrompts";
 import ContextPanel from "./components/ContextPanel";
+import SessionHistory from "./components/SessionHistory";
 
 export default function App() {
   const {
     sessionId, messages, isLoading, phase,
     currentWorkflow, progressiveWorkflow, sseConnected,
     validation, isSaving, context,
-    initialize, sendMessage, saveWorkflow, reset,
+    initialize, sendMessage, saveWorkflow, reset, resumeSession,
   } = useChat();
 
   const messagesEndRef = useRef(null);
@@ -101,6 +102,7 @@ export default function App() {
               ✓ Workflow ready
             </div>
           )}
+          <SessionHistory onResume={resumeSession} currentSessionId={sessionId} />
           <button
             onClick={reset}
             style={{

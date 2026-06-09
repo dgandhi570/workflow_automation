@@ -33,6 +33,9 @@ temp/
 pids/
 *.pid
 
+# ─── Persisted session data ───────────────────────────────────────────────────
+server/data/
+
 # ─── Test coverage ────────────────────────────────────────────────────────────
 coverage/
 .nyc_output/

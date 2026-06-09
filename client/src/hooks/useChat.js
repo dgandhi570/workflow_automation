@@ -223,6 +223,50 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     }
   }, [sessionId, currentWorkflow, isSaving, addMessage]);
 
+  const resumeSession = useCallback(async (sessionId) => {
+    try {
+      setIsLoading(true);
+      setError(null);
+
+      // Close any existing SSE connection
+      if (sseRef.current) { sseRef.current.close(); sseRef.current = null; }
+
+      // Fetch session state + message history in parallel
+      const [session, { messages: history }, workflowData] = await Promise.all([
+        sessionApi.get(sessionId),
+        sessionApi.getMessages(sessionId),
+        sessionApi.get(sessionId).then(s =>
+          s.hasWorkflow ? workflowApi.getWorkflow(sessionId).catch(() => null) : null
+        ),
+      ]);
+
+      // Restore state
+      setSessionId(sessionId);
+      setPhase(session.phase || "gathering");
+      setContext(session.context || {});
+      setValidation(null);
+      setProgressiveWorkflow(null);
+      setSseConnected(false);
+      setCurrentWorkflow(workflowData?.workflow || null);
+
+      // Rebuild message list from stored history
+      const restored = history
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m, i) => ({
+          id: i,
+          role: m.role,
+          content: m.content,
+          timestamp: new Date(),
+          hasWorkflow: m.role === "assistant" && !!workflowData?.workflow && i === history.length - 1,
+        }));
+      setMessages(restored);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   const reset = useCallback(() => {
     if (sseRef.current) {
       sseRef.current.close();
@@ -256,5 +300,6 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     sendMessage,
     saveWorkflow,
     reset,
+    resumeSession,
   };
 }

@@ -15,8 +15,10 @@ api.interceptors.response.use(
 );
 
 export const sessionApi = {
-  create: () => api.post("/session/create"),
-  get: (sessionId) => api.get(`/session/${sessionId}`),
+  create:      ()         => api.post("/session/create"),
+  get:         (id)       => api.get(`/session/${id}`),
+  list:        ()         => api.get("/session"),
+  getMessages: (id)       => api.get(`/session/${id}/messages`),
 };
 
 export const workflowApi = {

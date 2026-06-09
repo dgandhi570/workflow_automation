@@ -24,10 +24,75 @@ const ZONE_Y_BASE = {
   error:      640,
 };
 
-/**
- * Maps each intent key (context field) → zone + deterministic node generator.
- * No LLM needed — nodes are built from extracted context values.
- */
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function isApiAction(text) {
+  return /\b(api|call|fetch|hit|invoke|request|trigger|post|get|lms|bureau|crm|endpoint|send to|update|disburse|notify via|webhook)\b/i.test(text);
+}
+
+function isMessageAction(text) {
+  return /\b(show|notify|display|message|notification|tell|inform|alert|sms|email|popup|screen|page)\b/i.test(text);
+}
+
+function nodeName(text, max = 28) {
+  if (!text || typeof text !== 'string') return 'Action';
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function createActionNode(actionText, zone) {
+  const name = nodeName(actionText);
+  if (isApiAction(actionText)) {
+    return {
+      uuid: uuidv4(),
+      type: 'apiCall',
+      name,
+      outputs: [],
+      properties: {
+        api_call: { value: name.toLowerCase().replace(/\s+/g, '_'), label: name },
+        parameters: '{}',
+      },
+      _state: 'inferring',
+      _zone: zone,
+    };
+  }
+  return {
+    uuid: uuidv4(),
+    type: 'textMessage',
+    name,
+    outputs: [],
+    properties: {
+      template: actionText,
+      template_frequency: { value: 'Send only once', label: 'Send only once' },
+    },
+    _state: 'inferring',
+    _zone: zone,
+  };
+}
+
+function buildActionChain(actions, zone, stopName) {
+  const items = (Array.isArray(actions) ? actions : [actions]).filter(Boolean);
+  if (!items.length) return [];
+
+  const nodes = items.map(a => createActionNode(a, zone));
+  const stopNode = {
+    uuid: uuidv4(),
+    type: 'stop',
+    name: stopName,
+    outputs: [],
+    properties: {},
+    _state: 'inferring',
+    _zone: zone,
+  };
+
+  for (let i = 0; i < nodes.length - 1; i++) {
+    nodes[i].outputs = [nodes[i + 1].uuid];
+  }
+  nodes[nodes.length - 1].outputs = [stopNode.uuid];
+  return [...nodes, stopNode];
+}
+
+// ── Intent definitions ────────────────────────────────────────────────────────
+
 const INTENT_DEFINITIONS = {
   data_collection_steps: {
     zone: 'collection',
@@ -35,7 +100,7 @@ const INTENT_DEFINITIONS = {
     extractNodes: (value) => {
       const steps = Array.isArray(value) ? value : [value];
       return steps.filter(Boolean).map((step) => {
-        const name = typeof step === 'string' ? step : `Collect Data`;
+        const name = nodeName(typeof step === 'string' ? step : 'Collect Data');
         return {
           uuid: uuidv4(),
           type: 'userInteraction',
@@ -61,7 +126,7 @@ const INTENT_DEFINITIONS = {
       return apis.filter(Boolean).map((api) => ({
         uuid: uuidv4(),
         type: 'apiCall',
-        name: `${api} Check`,
+        name: nodeName(`${api} Check`),
         outputs: [],
         properties: {
           api_call: { value: api, label: api },
@@ -77,17 +142,40 @@ const INTENT_DEFINITIONS = {
     zone: 'decision',
     contextKey: 'decision_criteria',
     extractNodes: (value, context) => {
-      const variable = context.variables_needed?.[0] || 'credit_decision';
+      const variable = context.variables_needed?.[0] || 'eligibility_status';
+      const name = context.eligibility_criteria ? 'Eligibility Check' : 'Credit Decision';
       return [{
         uuid: uuidv4(),
         type: 'conditional',
-        name: 'Credit Decision',
+        name,
         outputs: [],
         properties: {
-          condition_type: { value: 'WF', label: 'WF' },
-          variable: { value: variable, label: variable },
-          comparator_type: { value: 'equals', label: 'equals' },
-          comparator: 'approved',
+          condition_type:  { value: 'WF',     label: 'WF' },
+          variable:        { value: variable,  label: variable },
+          comparator_type: { value: 'equals',  label: 'equals' },
+          comparator:      'approved',
+        },
+        _state: 'inferring',
+        _zone: 'decision',
+      }];
+    },
+  },
+
+  eligibility_criteria: {
+    zone: 'decision',
+    contextKey: 'eligibility_criteria',
+    extractNodes: (value, context) => {
+      const variable = context.variables_needed?.[0] || 'eligibility_status';
+      return [{
+        uuid: uuidv4(),
+        type: 'conditional',
+        name: 'Eligibility Check',
+        outputs: [],
+        properties: {
+          condition_type:  { value: 'WF',     label: 'WF' },
+          variable:        { value: variable,  label: variable },
+          comparator_type: { value: 'equals',  label: 'equals' },
+          comparator:      'eligible',
         },
         _state: 'inferring',
         _zone: 'decision',
@@ -98,67 +186,13 @@ const INTENT_DEFINITIONS = {
   approval_actions: {
     zone: 'approval',
     contextKey: 'approval_actions',
-    extractNodes: (value, context) => {
-      const msgId = uuidv4();
-      const stopId = uuidv4();
-      const template = Array.isArray(value) ? value[0] : (value || 'Your loan application has been approved!');
-      return [
-        {
-          uuid: msgId,
-          type: 'textMessage',
-          name: 'Approval Notification',
-          outputs: [stopId],
-          properties: {
-            template: typeof template === 'string' ? template : 'Your application has been approved!',
-            template_frequency: { value: 'Send only once', label: 'Send only once' },
-          },
-          _state: 'inferring',
-          _zone: 'approval',
-        },
-        {
-          uuid: stopId,
-          type: 'stop',
-          name: 'Approved End',
-          outputs: [],
-          properties: {},
-          _state: 'inferring',
-          _zone: 'approval',
-        },
-      ];
-    },
+    extractNodes: (value) => buildActionChain(value, 'approval', 'Approved End'),
   },
 
   rejection_actions: {
     zone: 'rejection',
     contextKey: 'rejection_actions',
-    extractNodes: (value) => {
-      const msgId = uuidv4();
-      const stopId = uuidv4();
-      const template = Array.isArray(value) ? value[0] : (value || 'We regret to inform you that your application has been declined.');
-      return [
-        {
-          uuid: msgId,
-          type: 'textMessage',
-          name: 'Rejection Notification',
-          outputs: [stopId],
-          properties: {
-            template: typeof template === 'string' ? template : 'Your application has been declined.',
-            template_frequency: { value: 'Send only once', label: 'Send only once' },
-          },
-          _state: 'inferring',
-          _zone: 'rejection',
-        },
-        {
-          uuid: stopId,
-          type: 'stop',
-          name: 'Rejected End',
-          outputs: [],
-          properties: {},
-          _state: 'inferring',
-          _zone: 'rejection',
-        },
-      ];
-    },
+    extractNodes: (value) => buildActionChain(value, 'rejection', 'Rejected End'),
   },
 
   manual_review_needed: {
@@ -253,7 +287,7 @@ const INTENT_DEFINITIONS = {
       return procs.filter(Boolean).map((p) => ({
         uuid: uuidv4(),
         type: 'triggerProcess',
-        name: typeof p === 'string' ? p : 'Sub-Process',
+        name: nodeName(typeof p === 'string' ? p : 'Sub-Process'),
         outputs: [],
         properties: { sub_process: { value: p, label: p } },
         _state: 'inferring',
@@ -270,7 +304,7 @@ const INTENT_DEFINITIONS = {
       value.filter(Boolean).map((evt) => ({
         uuid: uuidv4(),
         type: 'wait_for_event',
-        name: `Wait: ${evt}`,
+        name: nodeName(`Wait: ${evt}`),
         outputs: [],
         properties: { item_type: { value: evt, label: evt } },
         _state: 'inferring',
@@ -279,25 +313,20 @@ const INTENT_DEFINITIONS = {
   },
 };
 
-/**
- * Compares current context against already-resolved intents and returns
- * newly resolvable intents with their generated nodes.
- *
- * @param {object} context - Extracted session context
- * @param {string[]} alreadyResolved - Intent keys already processed
- * @returns {{ intentKey, zone, nodes }[]}
- */
+const DECISION_INTENTS = ['decision_criteria', 'eligibility_criteria'];
+
 function resolveNewIntents(context, alreadyResolved = []) {
   const newIntents = [];
+  const decisionAlreadyFired = DECISION_INTENTS.some(k => alreadyResolved.includes(k));
 
   for (const [intentKey, def] of Object.entries(INTENT_DEFINITIONS)) {
     if (alreadyResolved.includes(intentKey)) continue;
+    if (DECISION_INTENTS.includes(intentKey) && decisionAlreadyFired) continue;
 
     const value = context[def.contextKey];
     if (value === null || value === undefined) continue;
     if (Array.isArray(value) && value.length === 0) continue;
     if (typeof value === 'string' && value.trim() === '') continue;
-
     if (def.condition && !def.condition(value)) continue;
 
     try {
@@ -305,9 +334,7 @@ function resolveNewIntents(context, alreadyResolved = []) {
       if (nodes && nodes.length > 0) {
         newIntents.push({ intentKey, zone: def.zone, nodes });
       }
-    } catch (_) {
-      // Non-fatal: skip intent if extraction fails
-    }
+    } catch (_) { /* non-fatal */ }
   }
 
   return newIntents;

@@ -1,4 +1,6 @@
 const { v4: uuidv4 } = require("uuid");
+const fs   = require("fs");
+const path = require("path");
 const { chat, extractWorkflowJson } = require("./claudeClient");
 const { extractContext, isContextSufficient, getMissingInfo } = require("./extractionAgent");
 const { validateWorkflow } = require("./validatorAgent");
@@ -10,19 +12,67 @@ const { resolveNewIntents } = require("./intentResolver");
 const { initIntentGraph, buildSkeleton, processNewIntents } = require("./zoneManager");
 
 /**
- * In-memory session store.
- * In production, replace with Redis or a database.
- *
- * Each session has:
- *   - messages: Array of {role, content} (conversation history for Claude)
- *   - context: Extracted structured information
- *   - phase: "gathering" | "confirming" | "generated" | "complete"
- *   - workflow: The generated workflow JSON (once generated)
- *   - createdAt, updatedAt
+ * In-memory session store backed by a JSON file for persistence across restarts.
+ * File: server/data/sessions.json  (auto-created, git-ignored)
  */
 const sessions = new Map();
 
-const SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour
+const SESSION_TTL_MS  = 7 * 24 * 60 * 60 * 1000; // 7 days
+const SESSIONS_FILE   = path.join(__dirname, "../../data/sessions.json");
+let   _saveTimer      = null;
+
+// ── Persistence: load ────────────────────────────────────────────────────────
+
+function loadSessions() {
+  try {
+    if (!fs.existsSync(SESSIONS_FILE)) return;
+    const raw  = fs.readFileSync(SESSIONS_FILE, "utf8");
+    const data = JSON.parse(raw);
+    const now  = Date.now();
+    let loaded = 0;
+
+    for (const [id, session] of Object.entries(data)) {
+      // Skip sessions that have already expired
+      const updatedAt = new Date(session.updatedAt).getTime();
+      if (now - updatedAt > SESSION_TTL_MS) continue;
+
+      // Restore Date objects (JSON.parse turns them into strings)
+      session.createdAt = new Date(session.createdAt);
+      session.updatedAt = new Date(session.updatedAt);
+      sessions.set(id, session);
+      loaded++;
+    }
+
+    if (loaded > 0) logger.info(`Session store: loaded ${loaded} session(s) from disk`);
+  } catch (e) {
+    logger.warn("Session store: could not load from disk", { error: e.message });
+  }
+}
+
+// ── Persistence: save (debounced — max 1 write per 3 s) ─────────────────────
+
+function scheduleSave() {
+  if (_saveTimer) clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(saveSessions, 3000);
+}
+
+function saveSessions() {
+  try {
+    const dir = path.dirname(SESSIONS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+
+    const data = {};
+    for (const [id, session] of sessions.entries()) {
+      data[id] = session;
+    }
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2), "utf8");
+  } catch (e) {
+    logger.warn("Session store: could not save to disk", { error: e.message });
+  }
+}
+
+// Load persisted sessions immediately on startup
+loadSessions();
 
 function createSession() {
   const id = uuidv4();
@@ -37,6 +87,7 @@ function createSession() {
     updatedAt: new Date(),
   });
   logger.info(`Session created: ${id}`);
+  scheduleSave();
   return id;
 }
 
@@ -176,6 +227,7 @@ async function processMessage(sessionId, userMessage) {
     logger.info("Premature workflow JSON detected — ignoring, still in gathering phase");
   }
 
+  scheduleSave();
   return { reply, phase: session.phase, workflow: session.workflow, validation: null };
 }
 
@@ -436,8 +488,13 @@ function isConfirmation(message) {
   return confirmPatterns.some((p) => p.test(lower));
 }
 
+function getAllSessions() {
+  return Array.from(sessions.values());
+}
+
 module.exports = {
   createSession,
   getSession,
+  getAllSessions,
   processMessage,
 };
