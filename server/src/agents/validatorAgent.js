@@ -28,15 +28,17 @@ async function validateWorkflow(workflowJson) {
       return { ...localResult, warnings: ["AI validation skipped - JSON parse error"] };
     }
 
-    // Merge AI results with local results
+    // Structural validity is authoritative from localResult.
+    // AI validator contributes semantic_warnings (domain/logic issues) only.
     return {
-      is_valid: result.is_valid && localResult.is_valid,
-      errors: [...(localResult.errors || []), ...(result.errors || [])],
-      warnings: [...(localResult.warnings || []), ...(result.warnings || [])],
+      is_valid: localResult.is_valid,
+      errors: localResult.errors || [],
+      warnings: [...(localResult.warnings || []), ...(result.semantic_warnings || [])],
+      quality_score: result.quality_score || "acceptable",
       node_count: workflowJson.nodes?.length || 0,
       has_start: localResult.has_start,
       has_stop: localResult.has_stop,
-      summary: result.summary || "Validation complete",
+      summary: result.summary || localResult.summary,
     };
   } catch (error) {
     logger.error("ValidatorAgent error", { error: error.message });

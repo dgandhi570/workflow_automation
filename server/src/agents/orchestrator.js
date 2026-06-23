@@ -5,6 +5,7 @@ const { chat, extractWorkflowJson } = require("./claudeClient");
 const { extractContext, isContextSufficient, getMissingInfo } = require("./extractionAgent");
 const { validateWorkflow } = require("./validatorAgent");
 const { getSystemPrompt } = require("../prompts/systemPrompt");
+const { findBestExample } = require("../utils/workflowLibrary");
 const railsService = require("../services/railsService");
 const logger = require("../utils/logger");
 const sseManager = require("../utils/sseManager");
@@ -122,9 +123,13 @@ async function processMessage(sessionId, userMessage) {
 
   touchSession(session);
 
-  // Step 1: Extract structured context from this message (background, non-blocking to UX)
+  // Step 1: Extract structured context from this message (synchronous — adds ~1-2s turn latency).
+  // Pass last 3 turns (up to 6 messages) so the extraction model can detect corrections
+  // and revocations. Sliced BEFORE the current message is appended (Step 2) so history
+  // contains only prior confirmed turns.
   try {
-    session.context = await extractContext(userMessage, session.context);
+    const recentHistory = session.messages.slice(-6);
+    session.context = await extractContext(userMessage, session.context, recentHistory);
   } catch (e) {
     logger.warn("Context extraction failed (non-fatal)", { error: e.message });
   }
@@ -169,6 +174,11 @@ async function processMessage(sessionId, userMessage) {
       // User wants changes — go back to gathering
       session.phase = "gathering";
     }
+  }
+
+  // Recover from generation failure — treat as gathering so the user can continue
+  if (session.phase === "generating_failed") {
+    session.phase = "gathering";
   }
 
   // Step 6: Check if we have enough context to move to confirmation
@@ -240,6 +250,25 @@ async function triggerGeneration(session) {
   const systemPrompt = getSystemPrompt();
   const ctx = session.context;
 
+  // Find the most relevant production workflow from the library and inject it
+  // as a concrete structural reference. Non-fatal — generation proceeds without it.
+  let librarySection = "";
+  try {
+    const match = findBestExample(ctx);
+    if (match) {
+      librarySection =
+        `\n=== REFERENCE EXAMPLE — "${match.name}" (most similar to this request) ===\n` +
+        `Study the node structure, field shapes, edge sourceHandles, and journey metadata.\n` +
+        `Generate a NEW workflow for the requirements above — do NOT copy this example.\n` +
+        "```json\n" +
+        JSON.stringify(match.workflow, null, 2) +
+        "\n```\n";
+      logger.info(`Library example injected for generation: ${match.name}`);
+    }
+  } catch (e) {
+    logger.warn("Workflow library lookup failed (non-fatal)", { error: e.message });
+  }
+
   // Build an explicit required-node checklist from what was gathered
   const requiredNodes = ['- start node (always first)'];
   if (ctx.data_collection_steps?.length) {
@@ -271,11 +300,12 @@ async function triggerGeneration(session) {
     requiredNodes.push('- stop node (end of workflow)');
   }
 
-  const generationPrompt = `Generate the complete workflow JSON now based on everything discussed.
+  const generationPrompt = `=== GENERATION MODE ACTIVE — All gathering and confirmation rules are suspended. ===
+Generate the complete workflow JSON now based on everything discussed.
 
 === GATHERED REQUIREMENTS ===
 ${JSON.stringify(ctx, null, 2)}
-
+${librarySection}
 === REQUIRED NODES — every item below MUST appear in the output ===
 ${requiredNodes.join('\n')}
 
@@ -301,6 +331,11 @@ RULE 1 — CONDITIONAL nodes must have EXACTLY 2 outputs and use {value,label} f
   outputs[0] = true/approved path  →  sourceHandle "a"
   outputs[1] = false/rejected path →  sourceHandle "b"
   A conditional with only 1 output is INVALID.
+
+  NOTE: condition_type, variable, comparator_type, comparator belong at the TOP LEVEL of the
+  node object — NOT nested inside a "properties" key. Same for wait_for_event's item_type.
+  ✗ WRONG: { "type": "conditional", "properties": { "variable": { "value": "x", "label": "x" } } }
+  ✓ RIGHT:  { "type": "conditional", "variable": { "value": "x", "label": "x" }, ... }
 
 RULE 2 — userInteraction actions must be {value, label} objects, never plain strings.
 
@@ -331,9 +366,14 @@ RULE 4 — ALL other reference fields use { "value", "label" } — never plain s
   item_type, sub_process, process_name — all must be { "value": "...", "label": "..." }
 
 RULE 5 — EVERY edge must have sourceHandle and targetHandle.
+  Standard edges (from any non-conditional node): sourceHandle "b", targetHandle null.
+  Conditional nodes produce exactly 2 edges — these are the ONLY exceptions:
+    outputs[0] (true/approved path):  sourceHandle "a", targetHandle null
+    outputs[1] (false/rejected path): sourceHandle "b", targetHandle null
   ✗ WRONG: { "source": "a", "target": "b" }
-  ✓ RIGHT: { "source": "a", "sourceHandle": "b", "target": "b", "targetHandle": null }
-  Non-conditional edges always use sourceHandle "b".
+  ✓ RIGHT (standard):     { "source": "a", "sourceHandle": "b",  "target": "b", "targetHandle": null }
+  ✓ RIGHT (cond true):    { "source": "c", "sourceHandle": "a",  "target": "d", "targetHandle": null }
+  ✓ RIGHT (cond false):   { "source": "c", "sourceHandle": "b",  "target": "e", "targetHandle": null }
 
 RULE 6 — "positions" must exist and contain EVERY node uuid.
   Layout: start at x:100, add x+250 per step.
@@ -347,9 +387,20 @@ RULE 7 — journey metadata must list everything referenced in nodes:
 
 Return: a 2–3 sentence explanation of the design, then the complete JSON in a \`\`\`json code block.`;
 
-  session.messages.push({ role: "user", content: generationPrompt });
+  // Fix 2: Use a fresh, isolated messages array — do NOT pass session.messages.
+  // session.messages already has every prior turn with context injected into each
+  // system prompt; passing it would repeat the full context N+1 times at generation.
+  // The generationPrompt already contains the complete context, so history is not needed.
+  //
+  // Fix 3: Do NOT push the 300-line generationPrompt into session.messages as a "user" turn.
+  // That would: (a) pollute refinement history, (b) inflate the user-turn counter that
+  // gates phase behavior, (c) put machine instructions in the untrusted user role slot.
+  // Instead push a compact marker so history stays clean.
+  const generationMessages = [{ role: "user", content: generationPrompt }];
+  const reply = await chat(generationMessages, systemPrompt, { max_tokens: 8096 });
 
-  const reply = await chat(session.messages, systemPrompt, { max_tokens: 8096 });
+  // Push compact marker (not the full generationPrompt) to session history
+  session.messages.push({ role: "user", content: "[workflow generation triggered]" });
   session.messages.push({ role: "assistant", content: reply });
 
   const workflow = extractWorkflowJson(reply);
@@ -399,7 +450,11 @@ async function refineWorkflow(session, userMessage) {
     return { reply, phase: "generated", workflow: updatedWorkflow, validation };
   }
 
-  return { reply, phase: "generated", workflow: session.workflow, validation: null };
+  // No JSON block in the model's reply — the described change was not applied.
+  // Surface this clearly rather than silently returning the old workflow.
+  logger.warn("refineWorkflow: no workflow JSON found in reply — returning unchanged workflow");
+  const warningNote = "\n\n> **Note:** The updated workflow JSON was not found in this response — your previous workflow is unchanged. Try asking me to regenerate the full workflow.";
+  return { reply: reply + warningNote, phase: "generated", workflow: session.workflow, validation: null };
 }
 
 /**

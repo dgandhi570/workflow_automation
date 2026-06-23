@@ -34,6 +34,14 @@ router.post("/chat", async (req, res) => {
     res.json({ ...result, sessionId });
   } catch (error) {
     logger.error("Workflow chat error", { error: error.message, sessionId });
+    const isConnectionError =
+      error.message === "Connection error." ||
+      ["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET"].includes(error.code);
+    if (isConnectionError) {
+      return res.status(503).json({
+        error: "AI service is temporarily unavailable — please try again in a moment.",
+      });
+    }
     res.status(500).json({
       error: "Failed to process message.",
       details: error.message,

@@ -1,419 +1,327 @@
 /**
  * FEW-SHOT WORKFLOW EXAMPLES
- * These are injected into the AI system prompt so Claude can pattern-match
- * against real, correct workflow JSON when generating new workflows.
+ * Injected into the system prompt so the LLM sees correct node shapes before generating.
  *
- * Based on the actual Yabx platform node types and JSON format.
+ * Prompt 5 fix: conditional node fields (condition_type, variable, comparator_type,
+ * comparator) are FLAT on the node object — NOT nested inside "properties: {}".
+ * The compact renderer surfaces {value,label} field shapes and sourceHandle "a"/"b"
+ * edge samples so the model always sees the correct format.
+ *
+ * Two examples kept here (always in system prompt). Larger library is in workflowLibrary.js
+ * and is injected only at generation time for the most-relevant match.
  */
 
 const WORKFLOW_EXAMPLES = [
   {
-    name: "Personal Loan - Salaried Employee",
-    description: "A standard personal loan journey for salaried employees. Collects customer info, runs credit check, makes approval decision, and disburses or rejects.",
+    name: "Consumer Finance - Personal Loan",
+    description:
+      "Personal loan for salaried customers. Runs credit rules, checks salary eligibility via conditional, collects extra details if eligible, runs credit decision, routes to approval or rejection.",
+    keywords: ["personal loan", "consumer finance", "salaried", "credit rule", "credit decision"],
     workflow: {
       journey: {
-        name: "Personal Loan - Salaried",
+        name: "Consumer Finance",
         targetType: "Customer",
-        teams: ["CDE", "Credit Rule"],
-        variables: ["credit_decision", "credit_limit", "cde_failure", "income_profile"],
-        apiCalls: ["CDE", "Rule Engine", "Disburse Loan"],
-        userActions: [
-          "get_personal_info",
-          "get_personal_income",
-          "get_documents",
-          "show_loan_summary",
-          "show_reject_screen"
-        ],
-        processNames: []
+        teams: [],
+        variables: ["salary", "available_credit_limit"],
+        apiCalls: ["Credit Rule", "Credit Decision"],
+        userActions: ["additional_details", "congratulations", "reject"],
+        processNames: [],
       },
       nodes: [
         {
-          uuid: "pl-start",
+          uuid: "cf-start",
           type: "start",
           name: "Start",
-          outputs: ["pl-collect-info"],
+          outputs: ["cf-credit-rule"],
           notes: "",
-          help: ""
+          help: "",
         },
         {
-          uuid: "pl-collect-info",
-          type: "userInteraction",
-          name: "Collect Personal Info",
-          actions: [{ value: "get_personal_info", label: "get_personal_info" }],
-          parameters: "{}",
-          enable_payload: true,
-          enable_extraction: true,
-          outputs: ["pl-collect-income"],
-          notes: "Collect name, DOB, address, employment details",
-          help: ""
-        },
-        {
-          uuid: "pl-collect-income",
-          type: "userInteraction",
-          name: "Collect Income Details",
-          actions: [{ value: "get_personal_income", label: "get_personal_income" }],
-          parameters: "{}",
-          enable_payload: true,
-          enable_extraction: true,
-          outputs: ["pl-collect-docs"],
-          notes: "Collect salary slips, bank statements",
-          help: ""
-        },
-        {
-          uuid: "pl-collect-docs",
-          type: "userInteraction",
-          name: "Collect Documents",
-          actions: [{ value: "get_documents", label: "get_documents" }],
-          parameters: "{}",
-          enable_payload: true,
-          enable_extraction: true,
-          outputs: ["pl-cde-check"],
-          notes: "ID proof, address proof, income documents",
-          help: ""
-        },
-        {
-          uuid: "pl-cde-check",
-          type: "apiCall",
-          name: "Credit Data Engine Check",
-          api_call: { value: "CDE", label: "CDE" },
-          parameters: "{}",
-          outputs: ["pl-cde-conditional"],
-          notes: "Runs credit bureau and internal scoring",
-          help: ""
-        },
-        {
-          uuid: "pl-cde-conditional",
-          type: "conditional",
-          name: "CDE Passed?",
-          properties: {
-            condition_type: { value: "WF", label: "WF" },
-            variable: { value: "cde_failure", label: "cde_failure" },
-            comparator_type: { value: "equals", label: "equals" },
-            comparator: "false"
-          },
-          outputs: ["pl-rule-engine", "pl-reject-node"],
-          notes: "Output A: CDE passed, Output B: CDE failed",
-          help: ""
-        },
-        {
-          uuid: "pl-rule-engine",
+          uuid: "cf-credit-rule",
           type: "apiCall",
           name: "Run Credit Rules",
-          api_call: { value: "Rule Engine", label: "Rule Engine" },
+          api_call: { value: "Credit Rule", label: "Credit Rule" },
           parameters: "{}",
-          outputs: ["pl-approval-conditional"],
-          notes: "Applies credit policy rules",
-          help: ""
+          outputs: ["cf-check-salary"],
+          notes: "",
+          help: "",
         },
         {
-          uuid: "pl-approval-conditional",
+          // Conditional fields are FLAT here — NOT inside "properties: {}"
+          uuid: "cf-check-salary",
           type: "conditional",
-          name: "Loan Approved?",
-          properties: {
-            condition_type: { value: "WF", label: "WF" },
-            variable: { value: "credit_decision", label: "credit_decision" },
-            comparator_type: { value: "equals", label: "equals" },
-            comparator: "approved"
-          },
-          outputs: ["pl-show-summary", "pl-reject-node"],
-          notes: "Output A: Approved, Output B: Rejected",
-          help: ""
+          name: "Check Loan Eligibility",
+          condition_type: { value: "WF", label: "WF" },
+          variable: { value: "salary", label: "salary" },
+          comparator_type: { value: "greater_than", label: "greater_than" },
+          comparator: "35000",
+          outputs: ["cf-add-details", "cf-credit-decision"],
+          notes: "outputs[0]=true (salary>35000 → extra details); outputs[1]=false (skip to decision)",
+          help: "",
         },
         {
-          uuid: "pl-show-summary",
+          uuid: "cf-add-details",
           type: "userInteraction",
-          name: "Show Loan Summary",
-          actions: [{ value: "show_loan_summary", label: "show_loan_summary" }],
+          name: "Collect Additional Details",
+          actions: [{ value: "additional_details", label: "additional_details" }],
+          parameters: "{}",
+          enable_payload: true,
+          enable_extraction: true,
+          outputs: ["cf-credit-decision"],
+          notes: "",
+          help: "",
+        },
+        {
+          uuid: "cf-credit-decision",
+          type: "apiCall",
+          name: "Run Credit Decision",
+          api_call: { value: "Credit Decision", label: "Credit Decision" },
+          parameters: "{}",
+          outputs: ["cf-check-limit"],
+          notes: "",
+          help: "",
+        },
+        {
+          uuid: "cf-check-limit",
+          type: "conditional",
+          name: "Credit Limit Available?",
+          condition_type: { value: "WF", label: "WF" },
+          variable: { value: "available_credit_limit", label: "available_credit_limit" },
+          comparator_type: { value: "greater_than", label: "greater_than" },
+          comparator: "0",
+          outputs: ["cf-congratulations", "cf-reject"],
+          notes: "outputs[0]=true (credit approved); outputs[1]=false (rejected)",
+          help: "",
+        },
+        {
+          uuid: "cf-congratulations",
+          type: "userInteraction",
+          name: "Show Congratulations",
+          actions: [{ value: "congratulations", label: "congratulations" }],
           parameters: "{}",
           enable_payload: true,
           enable_extraction: false,
-          outputs: ["pl-disburse"],
-          notes: "Customer accepts loan offer",
-          help: ""
-        },
-        {
-          uuid: "pl-disburse",
-          type: "apiCall",
-          name: "Disburse Loan",
-          api_call: { value: "Disburse Loan", label: "Disburse Loan" },
-          parameters: "{}",
-          outputs: ["pl-sms-approved"],
-          notes: "Trigger loan disbursement",
-          help: ""
-        },
-        {
-          uuid: "pl-sms-approved",
-          type: "textMessage",
-          name: "Send Approval SMS",
-          template: "Congratulations! Your personal loan of {{credit_limit}} has been approved and disbursed.",
-          template_frequency: { value: "Send only once", label: "Send only once" },
-          outputs: ["pl-stop-approved"],
+          outputs: ["cf-stop-approved"],
           notes: "",
-          help: ""
+          help: "",
         },
         {
-          uuid: "pl-reject-node",
+          uuid: "cf-reject",
           type: "userInteraction",
-          name: "Show Rejection Screen",
-          actions: [{ value: "show_reject_screen", label: "show_reject_screen" }],
+          name: "Show Rejection",
+          actions: [{ value: "reject", label: "reject" }],
           parameters: "{}",
           enable_payload: false,
           enable_extraction: false,
-          outputs: ["pl-sms-rejected"],
-          notes: "Display rejection reason",
-          help: ""
-        },
-        {
-          uuid: "pl-sms-rejected",
-          type: "textMessage",
-          name: "Send Rejection SMS",
-          template: "We regret to inform you that your loan application could not be approved at this time.",
-          template_frequency: { value: "Send only once", label: "Send only once" },
-          outputs: ["pl-stop-rejected"],
+          outputs: ["cf-stop-rejected"],
           notes: "",
-          help: ""
+          help: "",
         },
         {
-          uuid: "pl-stop-approved",
+          uuid: "cf-stop-approved",
           type: "stop",
-          name: "Loan Disbursed",
+          name: "Loan Approved",
           outputs: [],
-          notes: "Successful completion",
-          help: ""
+          notes: "",
+          help: "",
         },
         {
-          uuid: "pl-stop-rejected",
+          uuid: "cf-stop-rejected",
           type: "stop",
           name: "Application Rejected",
           outputs: [],
-          notes: "Rejected completion",
-          help: ""
-        }
+          notes: "",
+          help: "",
+        },
       ],
       edges: [
-        { source: "pl-start", sourceHandle: "b", target: "pl-collect-info", targetHandle: null },
-        { source: "pl-collect-info", sourceHandle: "b", target: "pl-collect-income", targetHandle: null },
-        { source: "pl-collect-income", sourceHandle: "b", target: "pl-collect-docs", targetHandle: null },
-        { source: "pl-collect-docs", sourceHandle: "b", target: "pl-cde-check", targetHandle: null },
-        { source: "pl-cde-check", sourceHandle: "b", target: "pl-cde-conditional", targetHandle: null },
-        { source: "pl-cde-conditional", sourceHandle: "a", target: "pl-rule-engine", targetHandle: null },
-        { source: "pl-cde-conditional", sourceHandle: "b", target: "pl-reject-node", targetHandle: null },
-        { source: "pl-rule-engine", sourceHandle: "b", target: "pl-approval-conditional", targetHandle: null },
-        { source: "pl-approval-conditional", sourceHandle: "a", target: "pl-show-summary", targetHandle: null },
-        { source: "pl-approval-conditional", sourceHandle: "b", target: "pl-reject-node", targetHandle: null },
-        { source: "pl-show-summary", sourceHandle: "b", target: "pl-disburse", targetHandle: null },
-        { source: "pl-disburse", sourceHandle: "b", target: "pl-sms-approved", targetHandle: null },
-        { source: "pl-sms-approved", sourceHandle: "b", target: "pl-stop-approved", targetHandle: null },
-        { source: "pl-reject-node", sourceHandle: "b", target: "pl-sms-rejected", targetHandle: null },
-        { source: "pl-sms-rejected", sourceHandle: "b", target: "pl-stop-rejected", targetHandle: null }
+        { source: "cf-start", sourceHandle: "b", target: "cf-credit-rule", targetHandle: null },
+        { source: "cf-credit-rule", sourceHandle: "b", target: "cf-check-salary", targetHandle: null },
+        { source: "cf-check-salary", sourceHandle: "a", target: "cf-add-details", targetHandle: null },
+        { source: "cf-check-salary", sourceHandle: "b", target: "cf-credit-decision", targetHandle: null },
+        { source: "cf-add-details", sourceHandle: "b", target: "cf-credit-decision", targetHandle: null },
+        { source: "cf-credit-decision", sourceHandle: "b", target: "cf-check-limit", targetHandle: null },
+        { source: "cf-check-limit", sourceHandle: "a", target: "cf-congratulations", targetHandle: null },
+        { source: "cf-check-limit", sourceHandle: "b", target: "cf-reject", targetHandle: null },
+        { source: "cf-congratulations", sourceHandle: "b", target: "cf-stop-approved", targetHandle: null },
+        { source: "cf-reject", sourceHandle: "b", target: "cf-stop-rejected", targetHandle: null },
       ],
       positions: {
-        "pl-start": { x: 100, y: 200 },
-        "pl-collect-info": { x: 350, y: 200 },
-        "pl-collect-income": { x: 600, y: 200 },
-        "pl-collect-docs": { x: 850, y: 200 },
-        "pl-cde-check": { x: 1100, y: 200 },
-        "pl-cde-conditional": { x: 1350, y: 200 },
-        "pl-rule-engine": { x: 1600, y: 100 },
-        "pl-approval-conditional": { x: 1850, y: 100 },
-        "pl-show-summary": { x: 2100, y: 50 },
-        "pl-disburse": { x: 2350, y: 50 },
-        "pl-sms-approved": { x: 2600, y: 50 },
-        "pl-stop-approved": { x: 2850, y: 50 },
-        "pl-reject-node": { x: 1600, y: 350 },
-        "pl-sms-rejected": { x: 1850, y: 350 },
-        "pl-stop-rejected": { x: 2100, y: 350 }
-      }
-    }
+        "cf-start": { x: 100, y: 200 },
+        "cf-credit-rule": { x: 350, y: 200 },
+        "cf-check-salary": { x: 600, y: 200 },
+        "cf-add-details": { x: 850, y: 100 },
+        "cf-credit-decision": { x: 1100, y: 200 },
+        "cf-check-limit": { x: 1350, y: 200 },
+        "cf-congratulations": { x: 1600, y: 100 },
+        "cf-reject": { x: 1600, y: 350 },
+        "cf-stop-approved": { x: 1850, y: 100 },
+        "cf-stop-rejected": { x: 1850, y: 350 },
+      },
+    },
   },
 
   {
-    name: "KYC Verification Flow",
-    description: "Know Your Customer verification journey. Collects documents, waits for KYC provider to verify, then routes to approval or manual review.",
+    name: "Mandate Setup",
+    description:
+      "Checks if a payment mandate already exists. True path (sourceHandle 'a') skips setup. False path (sourceHandle 'b') prompts customer to set up a new mandate.",
+    keywords: ["mandate", "payment mandate", "mandate setup"],
     workflow: {
       journey: {
-        name: "KYC Verification",
+        name: "Mandate Setup",
         targetType: "Customer",
-        teams: ["CDE"],
-        variables: ["kyc_approval_status", "kyc_failure_reason"],
-        apiCalls: ["CDE"],
-        userActions: [
-          "get_personal_info",
-          "get_documents",
-          "show_reject_screen"
-        ],
-        processNames: []
+        teams: [],
+        variables: ["is_mandate_present"],
+        apiCalls: [],
+        userActions: ["setup_new_mandate"],
+        processNames: [],
       },
       nodes: [
         {
-          uuid: "kyc-start",
+          uuid: "ms-start",
           type: "start",
           name: "Start",
-          outputs: ["kyc-collect-info"],
+          outputs: ["ms-check-mandate"],
           notes: "",
-          help: ""
+          help: "",
         },
         {
-          uuid: "kyc-collect-info",
+          uuid: "ms-check-mandate",
+          type: "conditional",
+          name: "Mandate Already Present?",
+          condition_type: { value: "WF", label: "WF" },
+          variable: { value: "is_mandate_present", label: "is_mandate_present" },
+          comparator_type: { value: "equals", label: "equals" },
+          comparator: "true",
+          outputs: ["ms-stop-exists", "ms-setup"],
+          notes: "outputs[0]/handle 'a'=exists → skip; outputs[1]/handle 'b'=missing → collect",
+          help: "",
+        },
+        {
+          uuid: "ms-setup",
           type: "userInteraction",
-          name: "Collect Personal Info",
-          actions: [{ value: "get_personal_info", label: "get_personal_info" }],
+          name: "Setup New Mandate",
+          actions: [{ value: "setup_new_mandate", label: "setup_new_mandate" }],
           parameters: "{}",
           enable_payload: true,
           enable_extraction: true,
-          outputs: ["kyc-collect-docs"],
-          notes: "Collect name, DOB, address",
-          help: ""
-        },
-        {
-          uuid: "kyc-collect-docs",
-          type: "userInteraction",
-          name: "Upload ID Documents",
-          actions: [{ value: "get_documents", label: "get_documents" }],
-          parameters: "{}",
-          enable_payload: true,
-          enable_extraction: true,
-          outputs: ["kyc-submit-api"],
-          notes: "Passport, national ID, or driving licence",
-          help: ""
-        },
-        {
-          uuid: "kyc-submit-api",
-          type: "apiCall",
-          name: "Submit to KYC Provider",
-          api_call: { value: "CDE", label: "CDE" },
-          parameters: "{}",
-          outputs: ["kyc-wait-event"],
-          notes: "Submit documents to CDE for verification",
-          help: ""
-        },
-        {
-          uuid: "kyc-wait-event",
-          type: "wait_for_event",
-          name: "Wait for KYC Result",
-          properties: {
-            item_type: { value: "kyc_completed", label: "kyc_completed" }
-          },
-          outputs: ["kyc-decision"],
-          notes: "Pauses until KYC provider sends result webhook",
-          help: ""
-        },
-        {
-          uuid: "kyc-decision",
-          type: "conditional",
-          name: "KYC Approved?",
-          properties: {
-            condition_type: { value: "WF", label: "WF" },
-            variable: { value: "kyc_approval_status", label: "kyc_approval_status" },
-            comparator_type: { value: "equals", label: "equals" },
-            comparator: "approved"
-          },
-          outputs: ["kyc-stop-approved", "kyc-manual-review"],
-          notes: "Output A: KYC passed, Output B: Needs review",
-          help: ""
-        },
-        {
-          uuid: "kyc-manual-review",
-          type: "review",
-          name: "Manual KYC Review",
-          teams: [{ value: "CDE", label: "CDE" }],
-          outputs: ["kyc-review-decision"],
-          notes: "Agent reviews borderline cases",
-          help: ""
-        },
-        {
-          uuid: "kyc-review-decision",
-          type: "conditional",
-          name: "Review Approved?",
-          properties: {
-            condition_type: { value: "WF", label: "WF" },
-            variable: { value: "kyc_approval_status", label: "kyc_approval_status" },
-            comparator_type: { value: "equals", label: "equals" },
-            comparator: "approved"
-          },
-          outputs: ["kyc-stop-approved", "kyc-show-reject"],
-          notes: "Output A: Approved after review, Output B: Rejected",
-          help: ""
-        },
-        {
-          uuid: "kyc-show-reject",
-          type: "userInteraction",
-          name: "Show Rejection Screen",
-          actions: [{ value: "show_reject_screen", label: "show_reject_screen" }],
-          parameters: "{}",
-          enable_payload: false,
-          enable_extraction: false,
-          outputs: ["kyc-stop-rejected"],
+          outputs: ["ms-stop-done"],
           notes: "",
-          help: ""
+          help: "",
         },
         {
-          uuid: "kyc-stop-approved",
+          uuid: "ms-stop-exists",
           type: "stop",
-          name: "KYC Verified",
+          name: "Mandate Already Exists",
           outputs: [],
-          notes: "Customer successfully verified",
-          help: ""
+          notes: "",
+          help: "",
         },
         {
-          uuid: "kyc-stop-rejected",
+          uuid: "ms-stop-done",
           type: "stop",
-          name: "KYC Failed",
+          name: "Mandate Created",
           outputs: [],
-          notes: "Customer verification failed",
-          help: ""
-        }
+          notes: "",
+          help: "",
+        },
       ],
       edges: [
-        { source: "kyc-start", sourceHandle: "b", target: "kyc-collect-info", targetHandle: null },
-        { source: "kyc-collect-info", sourceHandle: "b", target: "kyc-collect-docs", targetHandle: null },
-        { source: "kyc-collect-docs", sourceHandle: "b", target: "kyc-submit-api", targetHandle: null },
-        { source: "kyc-submit-api", sourceHandle: "b", target: "kyc-wait-event", targetHandle: null },
-        { source: "kyc-wait-event", sourceHandle: "b", target: "kyc-decision", targetHandle: null },
-        { source: "kyc-decision", sourceHandle: "a", target: "kyc-stop-approved", targetHandle: null },
-        { source: "kyc-decision", sourceHandle: "b", target: "kyc-manual-review", targetHandle: null },
-        { source: "kyc-manual-review", sourceHandle: "b", target: "kyc-review-decision", targetHandle: null },
-        { source: "kyc-review-decision", sourceHandle: "a", target: "kyc-stop-approved", targetHandle: null },
-        { source: "kyc-review-decision", sourceHandle: "b", target: "kyc-show-reject", targetHandle: null },
-        { source: "kyc-show-reject", sourceHandle: "b", target: "kyc-stop-rejected", targetHandle: null }
+        { source: "ms-start", sourceHandle: "b", target: "ms-check-mandate", targetHandle: null },
+        { source: "ms-check-mandate", sourceHandle: "a", target: "ms-stop-exists", targetHandle: null },
+        { source: "ms-check-mandate", sourceHandle: "b", target: "ms-setup", targetHandle: null },
+        { source: "ms-setup", sourceHandle: "b", target: "ms-stop-done", targetHandle: null },
       ],
       positions: {
-        "kyc-start": { x: 100, y: 200 },
-        "kyc-collect-info": { x: 350, y: 200 },
-        "kyc-collect-docs": { x: 600, y: 200 },
-        "kyc-submit-api": { x: 850, y: 200 },
-        "kyc-wait-event": { x: 1100, y: 200 },
-        "kyc-decision": { x: 1350, y: 200 },
-        "kyc-stop-approved": { x: 1600, y: 100 },
-        "kyc-manual-review": { x: 1600, y: 300 },
-        "kyc-review-decision": { x: 1850, y: 300 },
-        "kyc-show-reject": { x: 2100, y: 400 },
-        "kyc-stop-rejected": { x: 2350, y: 400 }
-      }
-    }
-  }
+        "ms-start": { x: 100, y: 200 },
+        "ms-check-mandate": { x: 350, y: 200 },
+        "ms-stop-exists": { x: 600, y: 100 },
+        "ms-setup": { x: 600, y: 350 },
+        "ms-stop-done": { x: 850, y: 350 },
+      },
+    },
+  },
 ];
 
 /**
  * Returns formatted few-shot examples for injection into the system prompt.
- * Only includes a compact representation to stay within token limits.
+ *
+ * Each node is rendered on one line with all type-specific fields shown in
+ * {value,label} shape. Conditional fields are flat — never inside "properties".
+ * A set of key edges follows to teach the sourceHandle "a"/"b" convention.
  */
 function getExamplesForPrompt() {
   return WORKFLOW_EXAMPLES.map((ex) => {
-    const nodeList = ex.workflow.nodes
-      .map((n) => `  - ${n.name} (type: "${n.type}", uuid: "${n.uuid}", outputs: [${(n.outputs || []).map((o) => `"${o}"`).join(", ")}])`)
+    const nodeLines = ex.workflow.nodes
+      .map((n) => {
+        const parts = [`type: "${n.type}"`, `uuid: "${n.uuid}"`];
+
+        if (n.type === "apiCall" && n.api_call) {
+          parts.push(`api_call: ${JSON.stringify(n.api_call)}`);
+        }
+        if (n.type === "userInteraction") {
+          if (n.actions) {
+            parts.push(`actions: [${n.actions.map((a) => JSON.stringify(a)).join(", ")}]`);
+          }
+          if (n.enable_payload !== undefined) parts.push(`enable_payload: ${n.enable_payload}`);
+          if (n.enable_extraction !== undefined) parts.push(`enable_extraction: ${n.enable_extraction}`);
+        }
+        // Conditional fields rendered FLAT — this is the correct shape
+        if (n.type === "conditional") {
+          if (n.condition_type) parts.push(`condition_type: ${JSON.stringify(n.condition_type)}`);
+          if (n.variable) parts.push(`variable: ${JSON.stringify(n.variable)}`);
+          if (n.comparator_type) parts.push(`comparator_type: ${JSON.stringify(n.comparator_type)}`);
+          if (n.comparator !== undefined) parts.push(`comparator: "${n.comparator}"`);
+        }
+        if (n.type === "review" && n.teams) {
+          parts.push(`teams: ${JSON.stringify(n.teams)}`);
+        }
+        if (n.type === "textMessage") {
+          if (n.template_frequency) parts.push(`template_frequency: ${JSON.stringify(n.template_frequency)}`);
+        }
+        if (n.type === "triggerProcess" && n.sub_process) {
+          parts.push(`sub_process: ${JSON.stringify(n.sub_process)}`);
+        }
+        if (n.type === "wait_for_event" && n.item_type) {
+          parts.push(`item_type: ${JSON.stringify(n.item_type)}`);
+        }
+
+        if (n.outputs && n.outputs.length > 0) {
+          parts.push(`outputs: [${n.outputs.map((o) => `"${o}"`).join(", ")}]`);
+        }
+        // notes and help are required on every node (usually empty string)
+        parts.push(`notes: "", help: ""`);
+        return `  - ${n.name}: { ${parts.join(", ")} }`;
+      })
       .join("\n");
 
+    // Show every "a" (true/approved) edge + TWO "b" edges — so the model sees that
+    // ALL standard edges (not just the first) must have sourceHandle "b".
+    const aEdges = ex.workflow.edges.filter((e) => e.sourceHandle === "a");
+    const bEdges = ex.workflow.edges.filter((e) => e.sourceHandle === "b").slice(0, 2);
+    const sampleEdges = [...aEdges, ...bEdges];
+    const edgeLines = sampleEdges
+      .map(
+        (e) =>
+          `  { source: "${e.source}", sourceHandle: "${e.sourceHandle}", target: "${e.target}", targetHandle: null }`
+      )
+      .join("\n");
+
+    const j = ex.workflow.journey;
     return `### Example: "${ex.name}"
 Description: ${ex.description}
 Journey metadata:
-  - teams: ${ex.workflow.journey.teams.join(", ")}
-  - variables: ${ex.workflow.journey.variables.join(", ")}
-  - apiCalls: ${ex.workflow.journey.apiCalls.join(", ")}
-  - userActions: ${ex.workflow.journey.userActions.join(", ")}
+  name: "${j.name}", targetType: "${j.targetType}"
+  teams: [${j.teams.map((t) => `"${t}"`).join(", ")}]
+  variables: [${j.variables.map((v) => `"${v}"`).join(", ")}]
+  apiCalls: [${j.apiCalls.map((a) => `"${a}"`).join(", ")}]
+  userActions: [${j.userActions.map((u) => `"${u}"`).join(", ")}]
 Nodes (${ex.workflow.nodes.length} total):
-${nodeList}
-Edge count: ${ex.workflow.edges.length}`;
+${nodeLines}
+Key edges (sourceHandle "a"=true/approved path, "b"=standard/false path — every non-conditional edge uses "b"):
+${edgeLines}
+  ... (all remaining ${ex.workflow.edges.length - sampleEdges.length} edges also use sourceHandle "b")
+Total edges: ${ex.workflow.edges.length}`;
   }).join("\n\n");
 }
 

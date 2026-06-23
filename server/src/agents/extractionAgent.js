@@ -7,9 +7,9 @@ const logger = require("../utils/logger");
  * Parses each user message and extracts structured context (variables, APIs, steps, etc.)
  * Uses a fast, cheap model since this is a simple extraction task.
  */
-async function extractContext(userMessage, currentContext = {}) {
+async function extractContext(userMessage, currentContext = {}, recentHistory = []) {
   try {
-    const prompt = getExtractionPrompt(userMessage, currentContext);
+    const prompt = getExtractionPrompt(userMessage, currentContext, recentHistory);
 
     const response = await chat(
       [{ role: "user", content: prompt }],
@@ -23,8 +23,28 @@ async function extractContext(userMessage, currentContext = {}) {
       return currentContext;
     }
 
-    // Merge extracted data into existing context, removing nulls
+    // Process deletions FIRST — before merging any new additions.
+    // The extraction model populates _deletions when the user explicitly revokes
+    // something (e.g. "remove KYC", "actually no manual review", "forget that step").
     const merged = { ...currentContext };
+    if (extracted._deletions && typeof extracted._deletions === "object") {
+      for (const [field, val] of Object.entries(extracted._deletions)) {
+        if (!val) continue;
+        if (Array.isArray(val) && Array.isArray(merged[field])) {
+          // Remove specific items from an array field (case-insensitive)
+          merged[field] = merged[field].filter(
+            (item) => !val.some((d) => String(item).toLowerCase() === String(d).toLowerCase())
+          );
+          if (merged[field].length === 0) delete merged[field];
+        } else {
+          // Truthy scalar value means clear the field entirely
+          delete merged[field];
+        }
+      }
+    }
+    delete extracted._deletions; // prevent it from polluting the context store
+
+    // Merge additions into the (now-patched) context
     for (const [key, value] of Object.entries(extracted)) {
       if (value !== null && value !== undefined) {
         if (Array.isArray(value) && value.length > 0) {
