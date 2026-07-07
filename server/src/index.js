@@ -5,6 +5,7 @@ const helmet = require("helmet");
 const morgan = require("morgan");
 const rateLimit = require("express-rate-limit");
 const logger = require("./utils/logger");
+const { initialize } = require("./agents/orchestrator");
 const workflowRoutes = require("./routes/workflow");
 const sessionRoutes = require("./routes/session");
 
@@ -65,12 +66,17 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: "Internal server error", message: err.message });
 });
 
-app.listen(PORT, () => {
-  logger.info(`Workflow AI Middleware running on port ${PORT}`);
-  logger.info(`Environment: ${process.env.NODE_ENV || "development"}`);
-  if (!process.env.GROQ_API_KEY) {
-    logger.warn("GROQ_API_KEY not set - AI features will not work");
-  }
+initialize().then(() => {
+  app.listen(PORT, () => {
+    logger.info(`Workflow AI Middleware running on port ${PORT}`);
+    logger.info(`Environment: ${process.env.NODE_ENV || "development"}`);
+    if (!process.env.GROQ_API_KEY) {
+      logger.warn("GROQ_API_KEY not set - AI features will not work");
+    }
+  });
+}).catch((err) => {
+  logger.error("Startup failed", { error: err.message });
+  process.exit(1);
 });
 
 module.exports = app;

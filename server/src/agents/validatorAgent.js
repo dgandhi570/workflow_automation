@@ -1,4 +1,4 @@
-const { chat, extractJson } = require("./claudeClient");
+const { chatJson } = require("./claudeClient");
 const { getValidatorPrompt } = require("../prompts/systemPrompt");
 const logger = require("../utils/logger");
 
@@ -16,17 +16,11 @@ async function validateWorkflow(workflowJson) {
 
     // Then: use AI for semantic validation
     const prompt = getValidatorPrompt(workflowJson);
-    const response = await chat(
+    const result = await chatJson(
       [{ role: "user", content: prompt }],
       "You are a workflow validation expert. Return only valid JSON.",
       { model: "llama-3.1-8b-instant", max_tokens: 1024 }
     );
-
-    const result = extractJson(response);
-    if (!result) {
-      // If AI parsing fails, trust local validation
-      return { ...localResult, warnings: ["AI validation skipped - JSON parse error"] };
-    }
 
     // Structural validity is authoritative from localResult.
     // AI validator contributes semantic_warnings (domain/logic issues) only.

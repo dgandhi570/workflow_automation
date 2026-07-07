@@ -5,12 +5,32 @@ import { sessionApi, workflowApi } from "../services/api";
 // buffering SSE streams. In production the app and API share the same origin.
 const SSE_BASE = import.meta.env.DEV ? "http://localhost:3001" : "";
 
+// Key under which the active session ID is persisted across page reloads.
+// Cleared when the user explicitly starts a new session (reset / "New Workflow").
+const SESSION_STORAGE_KEY = "yabx_workflow_session_id";
+
 const STARTER_PROMPTS = [
   "Create a personal loan journey for salaried employees",
   "Build a KYC verification workflow for new customers",
   "Design a business loan application flow with manual review",
   "Create a credit card application journey with risk checks",
 ];
+
+// ── Save-result message helpers ────────────────────────────────────────────
+function saveSuccessMessage(res) {
+  if (res?.status === "saved") return `✅ **Workflow saved successfully!** Workflow ID: \`${res.savedId || "saved"}\``;
+  if (res?.status === "deduped") return "ℹ️ This exact workflow was already saved in this session — nothing to do.";
+  return null;
+}
+
+function saveErrorMessage(err) {
+  // The server returns 422 + a validation payload when the structural gate fails.
+  if (err?.status === 422 || err?.data?.status === "invalid") {
+    const errs = (err?.data?.validation?.errors || []).map((e) => `- ⚠️ ${e}`).join("\n");
+    return `❌ This workflow can't be saved — it has structural errors:\n${errs || err.message}`;
+  }
+  return `❌ Failed to save: ${err?.message || "unknown error"}`;
+}
 
 export function useChat() {
   const [sessionId, setSessionId] = useState(null);
@@ -23,6 +43,7 @@ export function useChat() {
   const [validation, setValidation] = useState(null);
   const [error, setError] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [pendingSave, setPendingSave] = useState(null); // { validation, workflowName } when awaiting confirm
   const [context, setContext] = useState({});
   const abortRef = useRef(null);
   const sessionIdRef = useRef(null);
@@ -134,12 +155,78 @@ export function useChat() {
     ]);
   }, []);
 
+  const resumeSession = useCallback(async (sessionId) => {
+    try {
+      setIsLoading(true);
+      setError(null);
+
+      // Close any existing SSE connection
+      if (sseRef.current) { sseRef.current.close(); sseRef.current = null; }
+
+      // Fetch session state + message history in parallel
+      const [session, { messages: history }, workflowData] = await Promise.all([
+        sessionApi.get(sessionId),
+        sessionApi.getMessages(sessionId),
+        sessionApi.get(sessionId).then(s =>
+          s.hasWorkflow ? workflowApi.getWorkflow(sessionId).catch(() => null) : null
+        ),
+      ]);
+
+      // Restore state
+      setSessionId(sessionId);
+      setPhase(session.phase || "gathering");
+      setContext(session.context || {});
+      setValidation(null);
+      setProgressiveWorkflow(null);
+      setSseConnected(false);
+      setPendingSave(null);
+      setCurrentWorkflow(workflowData?.workflow || null);
+
+      // Rebuild message list from stored history
+      const restored = history
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m, i) => ({
+          id: i,
+          role: m.role,
+          content: m.content,
+          timestamp: new Date(),
+          hasWorkflow: m.role === "assistant" && !!workflowData?.workflow && i === history.length - 1,
+        }));
+      setMessages(restored);
+      return restored.length; // let initialize() know whether there's history to show
+    } catch (err) {
+      setError(err.message);
+      throw err; // re-throw so initialize() can detect a failed resume and create a new session
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   const initialize = useCallback(async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const { sessionId: sid } = await sessionApi.create();
-      setSessionId(sid);
+      // Resume existing session if one is stored — avoids creating a new session
+      // on every page reload. resumeSession re-throws on 404/expired so we fall
+      // through to the create-new path below.
+      const savedId = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (savedId) {
+        try {
+          const messageCount = await resumeSession(savedId);
+          if (messageCount > 0) return; // Has history — show it, skip welcome
+          // Session exists but is empty — fall through to show welcome message
+        } catch {
+          // Session expired or server restarted — start fresh
+          localStorage.removeItem(SESSION_STORAGE_KEY);
+        }
+      }
+
+      // No stored session or expired — create a new one
+      if (!localStorage.getItem(SESSION_STORAGE_KEY)) {
+        const { sessionId: sid } = await sessionApi.create();
+        localStorage.setItem(SESSION_STORAGE_KEY, sid);
+        setSessionId(sid);
+      }
       setPhase("gathering");
       addMessage("assistant", `Hello! I'm your **Workflow Architect AI**. 👋
 
@@ -166,7 +253,7 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     } finally {
       setIsLoading(false);
     }
-  }, [addMessage]);
+  }, [addMessage, resumeSession]);
 
   const sendMessage = useCallback(async (message) => {
     if (!sessionId || isLoading || !message.trim()) return;
@@ -210,68 +297,56 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     }
   }, [sessionId, isLoading, addMessage]);
 
+  // Step 1: request a save. The server refuses invalid workflows (422) and,
+  // for valid ones, returns "confirmation_required" WITHOUT pushing — we then
+  // surface a human-in-the-loop confirm step rather than saving silently.
   const saveWorkflow = useCallback(async () => {
     if (!sessionId || !currentWorkflow || isSaving) return;
     setIsSaving(true);
     try {
-      await workflowApi.save(sessionId);
-      addMessage("assistant", "✅ **Workflow saved successfully!** You can now open it in the workflow editor.");
+      const res = await workflowApi.save(sessionId, false);
+      const success = saveSuccessMessage(res);
+      if (success) {
+        setPendingSave(null);
+        addMessage("assistant", success);
+      } else if (res.status === "confirmation_required" || res.requiresConfirmation) {
+        setPendingSave({ validation: res.validation || null, workflowName: res.workflowName });
+      } else {
+        addMessage("assistant", "Couldn't save right now. Please try again.");
+      }
     } catch (err) {
-      addMessage("assistant", `❌ Failed to save: ${err.message}`);
+      setPendingSave(null);
+      addMessage("assistant", saveErrorMessage(err));
     } finally {
       setIsSaving(false);
     }
   }, [sessionId, currentWorkflow, isSaving, addMessage]);
 
-  const resumeSession = useCallback(async (sessionId) => {
+  // Step 2: the human approved — push to the backend.
+  const confirmSave = useCallback(async () => {
+    if (!sessionId || isSaving) return;
+    setIsSaving(true);
     try {
-      setIsLoading(true);
-      setError(null);
-
-      // Close any existing SSE connection
-      if (sseRef.current) { sseRef.current.close(); sseRef.current = null; }
-
-      // Fetch session state + message history in parallel
-      const [session, { messages: history }, workflowData] = await Promise.all([
-        sessionApi.get(sessionId),
-        sessionApi.getMessages(sessionId),
-        sessionApi.get(sessionId).then(s =>
-          s.hasWorkflow ? workflowApi.getWorkflow(sessionId).catch(() => null) : null
-        ),
-      ]);
-
-      // Restore state
-      setSessionId(sessionId);
-      setPhase(session.phase || "gathering");
-      setContext(session.context || {});
-      setValidation(null);
-      setProgressiveWorkflow(null);
-      setSseConnected(false);
-      setCurrentWorkflow(workflowData?.workflow || null);
-
-      // Rebuild message list from stored history
-      const restored = history
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .map((m, i) => ({
-          id: i,
-          role: m.role,
-          content: m.content,
-          timestamp: new Date(),
-          hasWorkflow: m.role === "assistant" && !!workflowData?.workflow && i === history.length - 1,
-        }));
-      setMessages(restored);
+      const res = await workflowApi.save(sessionId, true);
+      setPendingSave(null);
+      addMessage("assistant", saveSuccessMessage(res) || "Couldn't save right now. Please try again.");
     } catch (err) {
-      setError(err.message);
+      setPendingSave(null);
+      addMessage("assistant", saveErrorMessage(err));
     } finally {
-      setIsLoading(false);
+      setIsSaving(false);
     }
-  }, []);
+  }, [sessionId, isSaving, addMessage]);
+
+  const cancelSave = useCallback(() => setPendingSave(null), []);
 
   const reset = useCallback(() => {
     if (sseRef.current) {
       sseRef.current.close();
       sseRef.current = null;
     }
+    // Clear persisted session so initialize() creates a new one instead of resuming
+    localStorage.removeItem(SESSION_STORAGE_KEY);
     setMessages([]);
     setSessionId(null);
     setPhase("idle");
@@ -281,6 +356,7 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     setValidation(null);
     setError(null);
     setContext({});
+    setPendingSave(null);
     initialize();
   }, [initialize]);
 
@@ -295,10 +371,13 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     validation,
     error,
     isSaving,
+    pendingSave,
     context,
     initialize,
     sendMessage,
     saveWorkflow,
+    confirmSave,
+    cancelSave,
     reset,
     resumeSession,
   };

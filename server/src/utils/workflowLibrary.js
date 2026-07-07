@@ -529,7 +529,7 @@ const WORKFLOW_LIBRARY = [
           enable_payload: true,
           enable_extraction: false,
           outputs: ["uw-disburse"],
-          notes: "Customer accepts terms before disbursement (Islamic finance requirement)",
+          notes: "Customer accepts loan offer/terms before disbursement",
           help: "",
         },
         {

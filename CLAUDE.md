@@ -19,7 +19,7 @@ React UI (port 5173) → Express Server (port 3001) → Groq LLM API
 |-------|------|-------|------|
 | Orchestrator | `orchestrator.js` | — | Session manager, conversation state machine, command dispatcher |
 | Claude Client | `claudeClient.js` | `llama-3.3-70b-versatile` | Groq API wrapper (OpenAI-compatible), JSON extraction from mixed text |
-| Extraction Agent | `extractionAgent.js` | `llama-3.1-8b-instant` | Non-blocking background context parser after each user turn |
+| Extraction Agent | `extractionAgent.js` | `llama-3.1-8b-instant` | Context parser; runs after each user turn (blocking — awaited before reply) |
 | Validator Agent | `validatorAgent.js` | `llama-3.1-8b-instant` | Two-tier validation: fast local structural checks + optional semantic AI check |
 
 **Note**: Despite the repo name, this uses **Groq API** (OpenAI-compatible), not Anthropic Claude.
@@ -206,8 +206,10 @@ docker-compose up
 
 ## Design Decisions & Constraints
 
-- **In-memory sessions**: Fast, no external deps; TTL 1hr auto-cleanup. Not multi-instance safe — would need Redis for production scale.
-- **Non-blocking extraction**: Extraction agent fires after each message but never blocks the reply. If it fails, conversation continues.
+- **Dual-layer sessions**: In-memory Map (L1 hot cache, 7-day TTL) + MongoDB (system of record, 90-day TTL). Server restarts reload active sessions from MongoDB. `session_archive` collection stores completed workflows permanently for future RAG / fine-tuning.
+- **Session persistence**: Client stores `sessionId` in `localStorage` (`yabx_workflow_session_id`). On reload, the client resumes from the stored ID rather than creating a new session.
+- **Extraction agent**: Runs synchronously (awaited) after each user turn. If it fails, conversation continues with the previous context.
+- **Save authority**: All saves flow through `requestSave()` in orchestrator — the single gated path that enforces validation → idempotency → content-bound human confirmation → audit. No direct bypass exists.
 - **Two-tier validation**: Local structural checks always run; AI semantic validation is optional and degrades gracefully.
 - **Format separation**: AI generates in an internal format optimized for reasoning; `workflowExporter.js` is the single transformation layer to production format.
 - **Few-shot prompting**: Real workflow examples in `workflowExamples.js` are injected into the system prompt to teach the LLM exact JSON conventions.
@@ -226,3 +228,18 @@ Workflows model customer journeys for financial products:
 - **Typical flow**: Collect info → API checks → conditional credit decision → review → approve/reject → notify
 
 All generated workflows must be importable into the Yabx React-Flow-based workflow editor via the Rails backend.
+
+### Platform architecture & where this project fits (READ THIS)
+
+Yabx is a **multi-partner** Loan Management System built on **config-over-code**: each lending partner has a different journey, so the journey is *configured*, not coded. Components:
+- **Rails LMS** — eligibility, loan creation, disbursement, EMI, repayment.
+- **Scoring Engine** — risk/eligibility scores.
+- **Tetris (KYC service)** — defines **dynamic form templates** (named screens like "Customer Details", "Employment Details" with fields/validations). Data collection uses these templates — **not ad-hoc documents**. The workflow references a template; the Retailer Portal renders it.
+- **Retailer Portal** — thin frontend; renders whatever the Workflow returns. No business logic.
+- **Workflow Engine** — the runtime orchestrator/state machine that executes a workflow config.
+
+**Canonical journey:** identify customer → check eligibility (LMS) → customer confirmation → scoring → display loan options (tenure/repayment) → collect KYC (Tetris templates) → create loan (LMS) → disburse (LMS) → success.
+
+**This project = the Agentic AI middleware that automates *creation* of those workflow configs** (previously a manual, days-to-weeks job per partner). It does NOT change execution — the Workflow Engine runs the generated config exactly as today. Because the platform is multi-partner, **do not bake in market/religion-specific assumptions** (e.g. Islamic-finance-only rules) — keep validation and prompts partner-agnostic.
+
+Full detail lives in the auto-memory: `reference_lms_system_architecture.md`.

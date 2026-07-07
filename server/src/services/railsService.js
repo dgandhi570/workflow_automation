@@ -49,12 +49,19 @@ async function getWorkflow(id) {
  * Save a generated workflow to the Rails backend.
  * Transforms the AI-generated format to the production Rails format.
  */
-async function saveWorkflow(workflowJson) {
+async function saveWorkflow(workflowJson, options = {}) {
   const payload = transformToExportFormat(workflowJson);
 
   logger.info("Saving workflow to Rails", { name: payload.name });
 
-  const response = await httpClient.post("/api/workflow/save", { workflow: payload });
+  const config = {};
+  if (options.idempotencyKey) {
+    // Best-effort idempotency hint. Harmless if the backend ignores it; lets
+    // Rails de-duplicate retries of the same content if/when it supports it.
+    config.headers = { "Idempotency-Key": options.idempotencyKey };
+  }
+
+  const response = await httpClient.post("/api/workflow/save", { workflow: payload }, config);
   return response.data;
 }
 

@@ -9,8 +9,13 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res.data,
   (err) => {
-    const msg = err.response?.data?.error || err.response?.data?.message || err.message || "Network error";
-    return Promise.reject(new Error(msg));
+    const data = err.response?.data;
+    const msg = data?.error || data?.message || err.message || "Network error";
+    const error = new Error(msg);
+    // Preserve status + body so callers can react to e.g. a 422 validation gate.
+    error.status = err.response?.status;
+    error.data = data;
+    return Promise.reject(error);
   }
 );
 
@@ -24,7 +29,7 @@ export const sessionApi = {
 export const workflowApi = {
   chat: (sessionId, message) => api.post("/workflow/chat", { sessionId, message }),
   validate: (workflow) => api.post("/workflow/validate", { workflow }),
-  save: (sessionId) => api.post("/workflow/save", { sessionId }),
+  save: (sessionId, confirm = false) => api.post("/workflow/save", { sessionId, confirm }),
   getWorkflow: (sessionId) => api.get(`/workflow/session/${sessionId}/workflow`),
   exportWorkflow: (workflow) => api.post("/workflow/export", { workflow }),
   getExisting: () => api.get("/workflow/existing"),

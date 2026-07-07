@@ -203,7 +203,7 @@ const NODE_COLORS = {
   wait_for_event: "#d97706",
 };
 
-export default function WorkflowPanel({ workflow, progressiveWorkflow, validation, isSaving, onSave }) {
+export default function WorkflowPanel({ workflow, progressiveWorkflow, validation, isSaving, onSave, pendingSave, onConfirmSave, onCancelSave }) {
   const [activeTab, setActiveTab] = useState("visual");
   const [copied, setCopied] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -618,21 +618,51 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
       </div>
 
       {!isProgressive && (
-        <div style={styles.footer}>
-          <button style={styles.btn("secondary")} onClick={copyJson}>
-            {copied ? "✓ Copied" : "📋 Copy"}
-          </button>
-          <button style={{ ...styles.btn("secondary"), opacity: isExporting ? 0.7 : 1 }} onClick={downloadJson} disabled={isExporting}>
-            {isExporting ? "Exporting..." : "⬇ Export"}
-          </button>
-          <button
-            style={{ ...styles.btn("primary"), opacity: isSaving ? 0.7 : 1 }}
-            onClick={onSave}
-            disabled={isSaving}
-          >
-            {isSaving ? "Saving..." : "💾 Save to Backend"}
-          </button>
-        </div>
+        pendingSave ? (
+          /* Human-in-the-loop confirmation — pushing to the production engine. */
+          <div style={{ ...styles.footer, flexDirection: "column", gap: "10px", alignItems: "stretch" }}>
+            <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              <strong style={{ color: "var(--text-primary)" }}>⚠️ Confirm save to backend</strong>
+              <br />
+              This pushes <strong>{pendingSave.workflowName || "this workflow"}</strong> to the
+              production workflow engine.
+              {pendingSave.validation?.warnings?.length > 0 && (
+                <span style={{ display: "block", marginTop: "4px", color: "#d97706" }}>
+                  {pendingSave.validation.warnings.length} non-blocking suggestion(s) — review the
+                  Overview tab first if needed.
+                </span>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button style={styles.btn("secondary")} onClick={onCancelSave} disabled={isSaving}>
+                Cancel
+              </button>
+              <button
+                style={{ ...styles.btn("primary"), opacity: isSaving ? 0.7 : 1 }}
+                onClick={onConfirmSave}
+                disabled={isSaving}
+              >
+                {isSaving ? "Saving..." : "✓ Confirm & Save"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div style={styles.footer}>
+            <button style={styles.btn("secondary")} onClick={copyJson}>
+              {copied ? "✓ Copied" : "📋 Copy"}
+            </button>
+            <button style={{ ...styles.btn("secondary"), opacity: isExporting ? 0.7 : 1 }} onClick={downloadJson} disabled={isExporting}>
+              {isExporting ? "Exporting..." : "⬇ Export"}
+            </button>
+            <button
+              style={{ ...styles.btn("primary"), opacity: isSaving ? 0.7 : 1 }}
+              onClick={onSave}
+              disabled={isSaving}
+            >
+              {isSaving ? "Saving..." : "💾 Save to Backend"}
+            </button>
+          </div>
+        )
       )}
     </div>
   );

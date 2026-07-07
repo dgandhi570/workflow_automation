@@ -12,8 +12,8 @@ export default function App() {
   const {
     sessionId, messages, isLoading, phase,
     currentWorkflow, progressiveWorkflow, sseConnected,
-    validation, isSaving, context,
-    initialize, sendMessage, saveWorkflow, reset, resumeSession,
+    validation, isSaving, pendingSave, context,
+    initialize, sendMessage, saveWorkflow, confirmSave, cancelSave, reset, resumeSession,
   } = useChat();
 
   const messagesEndRef = useRef(null);
@@ -205,6 +205,9 @@ export default function App() {
           validation={validation}
           isSaving={isSaving}
           onSave={saveWorkflow}
+          pendingSave={pendingSave}
+          onConfirmSave={confirmSave}
+          onCancelSave={cancelSave}
         />
       </div>
     </div>

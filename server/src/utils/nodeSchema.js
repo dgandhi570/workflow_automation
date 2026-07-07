@@ -117,7 +117,7 @@ const NODE_TYPES = {
     properties_schema: {
       actions: {
         type: "multi_select",
-        description: "User action screens to show (must be in workflow's userActions list). E.g., 'get_personal_info', 'get_documents', 'show_loan_summary'",
+        description: "Named data screens/templates (Tetris) to show (must be in workflow's userActions list). E.g., 'get_personal_details', 'get_employment_details', 'show_loan_offer' — screens by business name, NOT individual documents",
       },
       parameters: {
         type: "json",

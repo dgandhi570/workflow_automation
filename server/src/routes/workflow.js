@@ -1,11 +1,62 @@
 const express = require("express");
 const router = express.Router();
-const { processMessage, getSession } = require("../agents/orchestrator");
+const { processMessage, getSession, requestSave } = require("../agents/orchestrator");
 const { validateWorkflow } = require("../agents/validatorAgent");
 const railsService = require("../services/railsService");
 const { transformToExportFormat } = require("../utils/workflowExporter");
 const sseManager = require("../utils/sseManager");
 const logger = require("../utils/logger");
+
+// Map a requestSave() status to an HTTP status code.
+function saveStatusToHttp(status) {
+  switch (status) {
+    case "saved":
+    case "deduped":
+    case "confirmation_required":
+      return 200;
+    case "invalid":
+      return 422;
+    case "no_workflow":
+    case "not_found":
+      return 404;
+    case "failed":
+      return 502;
+    default:
+      return 400;
+  }
+}
+
+// Build a client-safe response body from a requestSave() result.
+// Never leaks the raw backend error message (info-leak).
+function toSaveResponse(result) {
+  const body = { status: result.status, validation: result.validation || null };
+  switch (result.status) {
+    case "saved":
+    case "deduped":
+      body.success = true;
+      body.savedId = result.savedId;
+      break;
+    case "confirmation_required":
+      body.requiresConfirmation = true;
+      body.workflowName = result.workflowName;
+      break;
+    case "invalid":
+      body.error = "Workflow is structurally invalid and cannot be saved.";
+      break;
+    case "no_workflow":
+      body.error = "No workflow generated yet.";
+      break;
+    case "not_found":
+      body.error = "Session not found or expired.";
+      break;
+    case "failed":
+      body.error = "Failed to save workflow to the backend.";
+      break;
+    default:
+      body.error = "Could not process the save request.";
+  }
+  return body;
+}
 
 /**
  * POST /api/workflow/chat
@@ -72,34 +123,31 @@ router.post("/validate", async (req, res) => {
 
 /**
  * POST /api/workflow/save
- * Saves the current session's workflow to the Rails backend.
+ * Saves a workflow to the production backend — gated and audited.
  *
- * Body: { sessionId: string } or { workflow: object }
+ * Body: { sessionId: string, confirm?: boolean }  (preferred)
+ *   or  { workflow: object, confirm?: boolean }   (direct)
+ *
+ * Two-step, human-in-the-loop contract:
+ *   - First call (confirm omitted/false) → 200 { status:"confirmation_required" }
+ *     for a valid workflow, or 422 { status:"invalid", validation } for a bad one.
+ *     Nothing is pushed to the backend.
+ *   - Second call (confirm:true) → 200 { status:"saved", savedId } on success.
+ *   - Repeat of an already-saved workflow → 200 { status:"deduped" } (idempotent).
  */
 router.post("/save", async (req, res) => {
-  const { sessionId, workflow: directWorkflow } = req.body;
+  const { sessionId, confirm } = req.body;
 
-  let workflowToSave = directWorkflow;
-
-  if (!workflowToSave && sessionId) {
-    const session = getSession(sessionId);
-    if (!session) {
-      return res.status(404).json({ error: "Session not found." });
-    }
-    workflowToSave = session.workflow;
+  // All saves must go through the orchestrator's requestSave() — the single
+  // authority that enforces validation → idempotency → content-bound confirmation
+  // → audit in order. There is no direct-workflow path: removing it ensures there
+  // is only one way to push to the backend, and it cannot be bypassed.
+  if (!sessionId) {
+    return res.status(400).json({ error: "sessionId is required to save a workflow." });
   }
 
-  if (!workflowToSave) {
-    return res.status(400).json({ error: "No workflow to save." });
-  }
-
-  try {
-    const result = await railsService.saveWorkflow(workflowToSave);
-    res.json({ success: true, data: result });
-  } catch (error) {
-    logger.error("Workflow save error", { error: error.message });
-    res.status(500).json({ error: `Failed to save: ${error.message}` });
-  }
+  const result = await requestSave(sessionId, { confirm: confirm === true });
+  return res.status(saveStatusToHttp(result.status)).json(toSaveResponse(result));
 });
 
 /**
