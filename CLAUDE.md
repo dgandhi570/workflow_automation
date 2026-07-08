@@ -18,9 +18,28 @@ React UI (port 5173) → Express Server (port 3001) → Groq LLM API
 | Agent | File | Model | Role |
 |-------|------|-------|------|
 | Orchestrator | `orchestrator.js` | — | Session manager, conversation state machine, command dispatcher |
-| Claude Client | `claudeClient.js` | `llama-3.3-70b-versatile` | Groq API wrapper (OpenAI-compatible), JSON extraction from mixed text |
-| Extraction Agent | `extractionAgent.js` | `llama-3.1-8b-instant` | Context parser; runs after each user turn (blocking — awaited before reply) |
+| Claude Client | `claudeClient.js` | `llama-3.3-70b-versatile` | Groq API wrapper (OpenAI-compatible). `chat`, `chatJson` (json_object), `chatSchema` (strict json_schema) |
+| Extraction Agent | `extractionAgent.js` | `llama-3.1-8b-instant` | Context parser for gathering/gating; runs after each user turn (blocking) |
+| **Planner Agent** | `plannerAgent.js` | `openai/gpt-oss-120b` | **Transcript → Workflow-Spec IR** via strict Structured Outputs. The generation brain. |
+| **Verifier Agent** | `verifierAgent.js` | `openai/gpt-oss-120b` | Grounding/completeness critic: audits the IR vs. transcript (missing / hallucinated steps) |
 | Validator Agent | `validatorAgent.js` | `llama-3.1-8b-instant` | Two-tier validation: fast local structural checks + optional semantic AI check |
+
+### Generation Pipeline — Plan → Compile → Verify (IR-centric)
+
+Workflow generation does NOT free-generate JSON from the flat context bag (that was lossy for
+complex branched journeys — it dropped sequence/branches/steps and hallucinated entities). Instead:
+
+```
+transcript ──Planner(gpt-oss-120b, strict schema)──► Workflow-Spec IR ──compileIR() [pure code]──► nodes/edges
+                                                          │                                            │
+                                              Verifier audits IR vs transcript              validateWorkflow()
+                                              (missing/hallucinated → 1 repair)
+```
+
+- **IR** (`src/ir/workflowSpecSchema.js`): ordered, branch-aware, evidence-grounded step list — the single source of truth. Stored on `session.ir`.
+- **Compiler** (`src/ir/compileWorkflow.js`): `compileIR(ir)` deterministically emits the internal `{journey,nodes,edges,positions}`. Structural invariants (2-output conditionals, `{value,label}`, positions, journey metadata) are **correct by construction** — `normalizeWorkflow` is now just a belt-and-suspenders.
+- **Confirmation shows the IR**: entering `confirming`, the orchestrator plans and renders the IR as a numbered flow. On "yes" it compiles the *already-shown* plan (fast, ~1s, no LLM). `/generate` re-plans fresh; refinement is just another planning turn (re-plan from the transcript incl. the change).
+- **Grounding**: every IR step carries an `evidence` field citing the user statement that justifies it — this is what prevents phantom nodes (KYC/age/amount) and the loss of user-stated steps.
 
 **Note**: Despite the repo name, this uses **Groq API** (OpenAI-compatible), not Anthropic Claude.
 

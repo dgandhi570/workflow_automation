@@ -11,7 +11,7 @@ import SessionHistory from "./components/SessionHistory";
 export default function App() {
   const {
     sessionId, messages, isLoading, phase,
-    currentWorkflow, progressiveWorkflow, sseConnected,
+    currentWorkflow, previewWorkflow,
     validation, isSaving, pendingSave, context,
     initialize, sendMessage, saveWorkflow, confirmSave, cancelSave, reset, resumeSession,
   } = useChat();
@@ -79,7 +79,7 @@ export default function App() {
 
         {/* Right controls */}
         <div style={{ display:"flex", alignItems:"center", gap:"10px", position:"relative" }}>
-          {sseConnected && !currentWorkflow && (
+          {previewWorkflow && !currentWorkflow && (
             <div style={{
               display:"flex", alignItems:"center", gap:"6px",
               fontSize:"11px", fontWeight:"600", color:"#fff",
@@ -88,8 +88,8 @@ export default function App() {
               backdropFilter:"blur(8px)",
               animation:"fadeIn 0.3s ease",
             }}>
-              <span style={{ width:"7px", height:"7px", borderRadius:"50%", background:"#a5f3fc", display:"block", animation:"pulse 1.5s ease-in-out infinite" }} />
-              Live canvas
+              <span style={{ width:"7px", height:"7px", borderRadius:"50%", background:"#fcd34d", display:"block", animation:"pulse 1.5s ease-in-out infinite" }} />
+              Draft preview
             </div>
           )}
           {currentWorkflow && (
@@ -201,7 +201,7 @@ export default function App() {
         {/* ── Workflow Panel ── */}
         <WorkflowPanel
           workflow={currentWorkflow}
-          progressiveWorkflow={progressiveWorkflow}
+          previewWorkflow={previewWorkflow}
           validation={validation}
           isSaving={isSaving}
           onSave={saveWorkflow}

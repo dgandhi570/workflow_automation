@@ -186,35 +186,70 @@ async function chatJson(messages, system, options = {}) {
 }
 
 /**
- * Extract JSON from Grok's response (handles code blocks and raw JSON).
+ * Strict schema-constrained generation via Groq Structured Outputs.
+ * Uses response_format: json_schema with strict:true — constrained decoding guarantees the
+ * output matches the schema exactly (no invalid JSON, no missing/extra keys).
+ *
+ * IMPORTANT: strict mode is only supported on select models (gpt-oss-120b / gpt-oss-20b / kimi).
+ * Default model is gpt-oss-120b — the planner's IR correctness is worth the model switch.
+ *
+ * @param {Array}  messages  [{role, content}]
+ * @param {string} system    system prompt
+ * @param {object} opts       { schema (JSON Schema), schemaName, model, max_tokens }
+ * @returns {object} the parsed, schema-conformant object
  */
-function extractJson(text) {
-  // Try to find JSON in a code block
-  const codeBlockMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (codeBlockMatch) {
+async function chatSchema(messages, system, opts = {}) {
+  const grok = getClient();
+  const model = opts.model || "openai/gpt-oss-120b";
+  const max_tokens = opts.max_tokens || 8000;
+  const schemaName = opts.schemaName || "response";
+  if (!opts.schema) throw new Error("chatSchema requires opts.schema (a JSON Schema object).");
+
+  logger.info(`Groq schema call | model: ${model} | schema: ${schemaName} | messages: ${messages.length}`);
+
+  const MAX_RETRIES = 3;
+  let lastError;
+
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
-      return JSON.parse(codeBlockMatch[1].trim());
+      const response = await grok.chat.completions.create({
+        model,
+        max_tokens,
+        messages: [{ role: "system", content: system }, ...messages],
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: schemaName, schema: opts.schema, strict: true },
+        },
+      });
+
+      const choice = response.choices[0];
+      const text = choice.message.content;
+
+      if (choice.finish_reason === "length") {
+        logger.warn("chatSchema: output truncated (finish_reason=length)", { model, attempt, max_tokens });
+        lastError = new Error("Schema response truncated — increase max_tokens or reduce scope");
+        if (attempt < MAX_RETRIES) { await new Promise((r) => setTimeout(r, 200 * Math.pow(4, attempt - 1))); continue; }
+        throw lastError;
+      }
+
+      const parsed = JSON.parse(text); // strict mode guarantees valid JSON; parse defensively anyway
+      logger.info(
+        `Groq schema response | finish_reason: ${choice.finish_reason} | ` +
+        `prompt_tokens: ${response.usage.prompt_tokens} | completion_tokens: ${response.usage.completion_tokens}`
+      );
+      return parsed;
     } catch (e) {
-      // Fall through
+      lastError = e;
+      if (attempt < MAX_RETRIES) {
+        const delayMs = 200 * Math.pow(4, attempt - 1);
+        logger.warn(`Groq schema attempt ${attempt}/${MAX_RETRIES} failed, retrying in ${delayMs}ms`, { error: e.message, model });
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
     }
   }
 
-  // Try raw JSON parse
-  try {
-    return JSON.parse(text.trim());
-  } catch (e) {
-    // Try to find the first { and last }
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start !== -1 && end !== -1) {
-      try {
-        return JSON.parse(text.substring(start, end + 1));
-      } catch (e2) {
-        return null;
-      }
-    }
-    return null;
-  }
+  logger.error(`Groq schema API failed after ${MAX_RETRIES} attempts`, { error: lastError.message, model });
+  throw lastError;
 }
 
 /**
@@ -251,4 +286,4 @@ function extractWorkflowJson(text) {
   return null;
 }
 
-module.exports = { chat, chatJson, extractJson, extractWorkflowJson };
+module.exports = { chat, chatJson, chatSchema, extractWorkflowJson };

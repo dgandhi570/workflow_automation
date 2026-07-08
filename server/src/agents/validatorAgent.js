@@ -1,29 +1,52 @@
 const { chatJson } = require("./claudeClient");
 const { getValidatorPrompt } = require("../prompts/systemPrompt");
+const { analyzeIR } = require("../ir/irAnalysis");
 const logger = require("../utils/logger");
 
 /**
  * Workflow Validator Agent
- * Validates generated workflow JSON for structural correctness.
+ * Validates generated workflow JSON for structural correctness plus semantic quality.
+ *
+ * @param {object} workflowJson  the compiled internal workflow
+ * @param {object} [ir]          the Workflow-Spec IR the workflow was compiled from.
+ *   When present, semantic warnings are computed DETERMINISTICALLY from the IR graph
+ *   (analyzeIR) — precise, no LLM. This replaces the llama-3.1-8b path-analysis that emitted
+ *   false positives (e.g. "approval path skips disbursement"). The AI path remains only as a
+ *   fallback for IR-less callers (e.g. the /validate route on arbitrary uploaded JSON).
  */
-async function validateWorkflow(workflowJson) {
-  try {
-    // First: run fast local structural checks
-    const localResult = localValidate(workflowJson);
-    if (!localResult.is_valid) {
-      return localResult;
-    }
+async function validateWorkflow(workflowJson, ir = null) {
+  // Always run fast local structural checks first.
+  const localResult = localValidate(workflowJson);
+  if (!localResult.is_valid) {
+    return localResult;
+  }
 
-    // Then: use AI for semantic validation
+  // Preferred path: deterministic IR-aware semantic analysis.
+  if (ir && Array.isArray(ir.steps) && ir.steps.length) {
+    const { warnings: semanticWarnings, quality_score } = analyzeIR(ir);
+    return {
+      is_valid: true,
+      errors: localResult.errors || [],
+      warnings: [...(localResult.warnings || []), ...semanticWarnings],
+      quality_score,
+      node_count: workflowJson.nodes?.length || 0,
+      has_start: localResult.has_start,
+      has_stop: localResult.has_stop,
+      summary:
+        semanticWarnings.length === 0
+          ? "Structurally valid; no semantic issues detected."
+          : `Structurally valid; ${semanticWarnings.length} semantic note(s) to review.`,
+    };
+  }
+
+  // Fallback (no IR): legacy AI semantic check. Degrades gracefully to local on error.
+  try {
     const prompt = getValidatorPrompt(workflowJson);
     const result = await chatJson(
       [{ role: "user", content: prompt }],
       "You are a workflow validation expert. Return only valid JSON.",
       { model: "llama-3.1-8b-instant", max_tokens: 1024 }
     );
-
-    // Structural validity is authoritative from localResult.
-    // AI validator contributes semantic_warnings (domain/logic issues) only.
     return {
       is_valid: localResult.is_valid,
       errors: localResult.errors || [],

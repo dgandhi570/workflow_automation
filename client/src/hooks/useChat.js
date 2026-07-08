@@ -38,8 +38,7 @@ export function useChat() {
   const [isLoading, setIsLoading] = useState(false);
   const [phase, setPhase] = useState("idle");
   const [currentWorkflow, setCurrentWorkflow] = useState(null);
-  const [progressiveWorkflow, setProgressiveWorkflow] = useState(null);
-  const [sseConnected, setSseConnected] = useState(false);
+  const [previewWorkflow, setPreviewWorkflow] = useState(null); // live DRAFT compiled from the IR
   const [validation, setValidation] = useState(null);
   const [error, setError] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -48,10 +47,15 @@ export function useChat() {
   const abortRef = useRef(null);
   const sessionIdRef = useRef(null);
   const sseRef = useRef(null);
+  const currentWorkflowRef = useRef(null); // guards the SSE preview from overriding a final workflow
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
+
+  useEffect(() => {
+    currentWorkflowRef.current = currentWorkflow;
+  }, [currentWorkflow]);
 
   // Open SSE connection when a session is established
   useEffect(() => {
@@ -62,83 +66,18 @@ export function useChat() {
     const sse = new EventSource(`${SSE_BASE}/api/workflow/stream/${sessionId}`);
     sseRef.current = sse;
 
-    sse.onopen = () => setSseConnected(true);
-    sse.onerror = () => setSseConnected(false);
-
-    sse.addEventListener("node_added", (e) => {
-      const { node } = JSON.parse(e.data);
-      setProgressiveWorkflow((prev) => {
-        const nodes = [...(prev?.nodes || []), node];
-        const positions = { ...(prev?.positions || {}) };
-        if (node.position) positions[node.uuid] = node.position;
-        return {
-          journey: prev?.journey || {},
-          edges: prev?.edges || [],
-          ...prev,
-          nodes,
-          positions,
-          _progressive: true,
-        };
-      });
-    });
-
-    sse.addEventListener("node_removed", (e) => {
-      const { nodeId } = JSON.parse(e.data);
-      setProgressiveWorkflow((prev) => {
-        if (!prev) return prev;
-        const nodes = prev.nodes.filter((n) => n.uuid !== nodeId);
-        const positions = { ...(prev.positions || {}) };
-        delete positions[nodeId];
-        return { ...prev, nodes, positions };
-      });
-    });
-
-    sse.addEventListener("edge_added", (e) => {
-      const { edge } = JSON.parse(e.data);
-      setProgressiveWorkflow((prev) => ({
-        journey: prev?.journey || {},
-        nodes: prev?.nodes || [],
-        positions: prev?.positions || {},
-        ...prev,
-        edges: [...(prev?.edges || []), edge],
-        _progressive: true,
-      }));
-    });
-
-    sse.addEventListener("edge_removed", (e) => {
-      const { edgeId } = JSON.parse(e.data);
-      setProgressiveWorkflow((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          edges: (prev.edges || []).filter((ed) => ed.id !== edgeId),
-        };
-      });
-    });
-
-    sse.addEventListener("node_state", (e) => {
-      const { nodeId, state } = JSON.parse(e.data);
-      setProgressiveWorkflow((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          nodes: prev.nodes.map((n) =>
-            n.uuid === nodeId ? { ...n, _state: state } : n
-          ),
-        };
-      });
-    });
-
-    // Final workflow generated — clear progressive view (chat response has the real workflow)
-    sse.addEventListener("generation_done", () => {
-      setProgressiveWorkflow(null);
-      setSseConnected(false);
+    // Live DRAFT preview streamed during gathering (compiled from a background plan).
+    // Ignored once a final workflow exists so it never overrides the real thing.
+    sse.addEventListener("preview", (e) => {
+      try {
+        const { workflow } = JSON.parse(e.data);
+        if (workflow && !currentWorkflowRef.current) setPreviewWorkflow(workflow);
+      } catch (_) { /* ignore malformed */ }
     });
 
     return () => {
       sse.close();
       sseRef.current = null;
-      setSseConnected(false);
     };
   }, [sessionId]);
 
@@ -163,13 +102,13 @@ export function useChat() {
       // Close any existing SSE connection
       if (sseRef.current) { sseRef.current.close(); sseRef.current = null; }
 
-      // Fetch session state + message history in parallel
+      // Fetch session state + message history in parallel. Always ask for the workflow — the
+      // endpoint returns the final workflow if one exists, else a compiled DRAFT preview when the
+      // session has a planned IR (mid-confirmation), so a reload rehydrates the live canvas.
       const [session, { messages: history }, workflowData] = await Promise.all([
         sessionApi.get(sessionId),
         sessionApi.getMessages(sessionId),
-        sessionApi.get(sessionId).then(s =>
-          s.hasWorkflow ? workflowApi.getWorkflow(sessionId).catch(() => null) : null
-        ),
+        workflowApi.getWorkflow(sessionId).catch(() => null),
       ]);
 
       // Restore state
@@ -177,10 +116,9 @@ export function useChat() {
       setPhase(session.phase || "gathering");
       setContext(session.context || {});
       setValidation(null);
-      setProgressiveWorkflow(null);
-      setSseConnected(false);
       setPendingSave(null);
       setCurrentWorkflow(workflowData?.workflow || null);
+      setPreviewWorkflow(workflowData?.preview || null);
 
       // Rebuild message list from stored history
       const restored = history
@@ -268,8 +206,12 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
       setPhase(result.phase || "gathering");
 
       if (result.workflow) {
+        // Final, saveable workflow — replaces any draft preview.
         setCurrentWorkflow(result.workflow);
-        setProgressiveWorkflow(null); // final workflow replaces progressive view
+        setPreviewWorkflow(null);
+      } else if (result.preview) {
+        // Live DRAFT from the compiled IR — mirrors the plan shown in chat, updates each turn.
+        setPreviewWorkflow(result.preview);
       }
       if (result.validation) {
         setValidation(result.validation);
@@ -351,8 +293,7 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     setSessionId(null);
     setPhase("idle");
     setCurrentWorkflow(null);
-    setProgressiveWorkflow(null);
-    setSseConnected(false);
+    setPreviewWorkflow(null);
     setValidation(null);
     setError(null);
     setContext({});
@@ -366,8 +307,7 @@ Or pick one of the quick starts below, or describe your own use case in detail.`
     isLoading,
     phase,
     currentWorkflow,
-    progressiveWorkflow,
-    sseConnected,
+    previewWorkflow,
     validation,
     error,
     isSaving,

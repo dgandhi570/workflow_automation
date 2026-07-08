@@ -88,16 +88,13 @@ async function loadAll(inMemoryTtlMs) {
 // ── Write-through ─────────────────────────────────────────────────────────────
 
 /**
- * Persist a single session. Strips intentGraph (ephemeral progressive-build
- * state — large, meaningless after the generation turn ends).
+ * Persist a single session.
  * Fire-and-forget: never awaited by callers so it never blocks the request path.
  */
 function persist(session) {
   if (!_ready) return;
-  // eslint-disable-next-line no-unused-vars
-  const { intentGraph, ...doc } = session; // intentGraph is ephemeral — don't store
   db.collection(COL_SESSIONS)
-    .replaceOne({ _id: session.id }, { _id: session.id, ...doc }, { upsert: true })
+    .replaceOne({ _id: session.id }, { _id: session.id, ...session }, { upsert: true })
     .catch((e) => logger.warn("MongoDB: persist failed", { sessionId: session.id, error: e.message }));
 }
 

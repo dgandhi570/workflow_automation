@@ -7,8 +7,7 @@
  * The compact renderer surfaces {value,label} field shapes and sourceHandle "a"/"b"
  * edge samples so the model always sees the correct format.
  *
- * Two examples kept here (always in system prompt). Larger library is in workflowLibrary.js
- * and is injected only at generation time for the most-relevant match.
+ * Two examples kept here, always injected into the system prompt.
  */
 
 const WORKFLOW_EXAMPLES = [

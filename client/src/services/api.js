@@ -28,9 +28,7 @@ export const sessionApi = {
 
 export const workflowApi = {
   chat: (sessionId, message) => api.post("/workflow/chat", { sessionId, message }),
-  validate: (workflow) => api.post("/workflow/validate", { workflow }),
   save: (sessionId, confirm = false) => api.post("/workflow/save", { sessionId, confirm }),
   getWorkflow: (sessionId) => api.get(`/workflow/session/${sessionId}/workflow`),
   exportWorkflow: (workflow) => api.post("/workflow/export", { workflow }),
-  getExisting: () => api.get("/workflow/existing"),
 };

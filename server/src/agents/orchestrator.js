@@ -1,17 +1,18 @@
 const { v4: uuidv4 } = require("uuid");
-const { chat, extractWorkflowJson } = require("./claudeClient");
+const { chat, chatJson, extractWorkflowJson } = require("./claudeClient");
 const { extractContext, isContextSufficient, getMissingInfo } = require("./extractionAgent");
 const { validateWorkflow } = require("./validatorAgent");
+const { planWorkflow, buildTranscript } = require("./plannerAgent");
+const { verifyPlan } = require("./verifierAgent");
+const { compileIR } = require("../ir/compileWorkflow");
+const { detectGaps } = require("../ir/irAnalysis");
 const { evaluateSaveGate } = require("../utils/saveGuard");
 const { recordSaveEvent } = require("../utils/auditLog");
 const { getSystemPrompt } = require("../prompts/systemPrompt");
-const { findBestExample } = require("../utils/workflowLibrary");
 const railsService = require("../services/railsService");
 const logger = require("../utils/logger");
 const sessionStore = require("../utils/sessionStore");
 const sseManager = require("../utils/sseManager");
-const { resolveNewIntents } = require("./intentResolver");
-const { initIntentGraph, buildSkeleton, processNewIntents } = require("./zoneManager");
 
 /**
  * In-memory session Map — the hot cache for active sessions.
@@ -74,11 +75,11 @@ function createSession() {
     context: {},
     phase: "gathering",
     workflow: null,
-    intentGraph: null,
     lastSave: null,                  // { hash, id, at } — last workflow pushed to Rails
     awaitingSaveConfirmation: null,  // { hash, at } — set while awaiting user confirm
     lastValidation: null,            // most recent validator result (stored for archive)
     generationAttempts: 0,           // incremented each time generation is triggered
+    ir: null,                        // last planned Workflow-Spec IR (source of truth for compile)
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -264,12 +265,8 @@ async function _processMessageTurn(sessionId, userMessage) {
     }
   }
 
-  // Step 1b: Progressive intent resolution — snapshot context NOW to avoid racing
-  // with the next turn's extraction agent mutating session.context while this runs.
-  const contextSnapshot = { ...session.context };
-  processIntentResolution(session, sessionId, contextSnapshot).catch((e) => {
-    logger.warn("Intent resolution failed (non-fatal)", { error: e.message });
-  });
+  // Step 1b: The live canvas is driven by the compiled IR preview (Step 6b at confirmation,
+  // and the background draft plan below at Step 6c) — both mirror the plan shown in chat exactly.
 
   // Step 2: Add user message to conversation history
   session.messages.push({ role: "user", content: userMessage });
@@ -277,7 +274,7 @@ async function _processMessageTurn(sessionId, userMessage) {
   // Step 3: Check for explicit commands
   const lowerMsg = userMessage.toLowerCase().trim();
   if (lowerMsg === "/generate" || lowerMsg === "generate workflow" || lowerMsg === "build it") {
-    return await triggerGeneration(session);
+    return await triggerGeneration(session, { forcePlan: true }); // explicit generate → re-plan fresh
   }
   if (lowerMsg === "/reset" || lowerMsg === "start over") {
     session.messages = [];
@@ -322,15 +319,15 @@ async function _processMessageTurn(sessionId, userMessage) {
     return await refineWorkflow(session, userMessage);
   }
 
-  // Step 5: Decide if we're ready to generate or still gathering
+  // Step 5: In confirming phase, a "yes" compiles the plan we already showed into a workflow.
   if (session.phase === "confirming") {
-    // User responded to our confirmation question
     if (isConfirmation(userMessage)) {
-      return await triggerGeneration(session);
-    } else {
-      // User wants changes — go back to gathering
-      session.phase = "gathering";
+      return await triggerGeneration(session); // compiles session.ir (re-plans only if absent)
     }
+    // Not a confirmation → the user wants changes. Drop to gathering and discard the stale plan;
+    // Step 6b re-plans from the transcript (which now includes their change request).
+    session.phase = "gathering";
+    session.ir = null;
   }
 
   // Recover from generation failure — treat as gathering so the user can continue
@@ -347,6 +344,65 @@ async function _processMessageTurn(sessionId, userMessage) {
   if (session.phase === "gathering" && userTurns >= 3 && isContextSufficient(session.context)) {
     session.phase = "confirming";
     logger.info(`Phase → confirming (session ${session.id}, ${userTurns} user turns)`);
+  }
+
+  // Step 6b: Entering confirming — PLAN the workflow and present the deterministic IR for the
+  // user to confirm. Generation is deferred until they say "yes" (Step 5 next turn). Showing the
+  // actual plan (not a chat-model summary that can drift) means they confirm exactly what compiles.
+  if (session.phase === "confirming") {
+    try {
+      const ir = await planAndVerify(session);
+      const gaps = detectGaps(ir); // logical gaps worth clarifying before we commit
+      const { acknowledgment, questions } = await converseAroundPlan(session, ir, gaps);
+
+      let reply = (acknowledgment ? `${acknowledgment}\n\n` : "") + renderIRSummary(ir);
+      if (questions.length) {
+        reply +=
+          `\n\nA couple of things to refine:\n` +
+          questions.map((q) => `- ${q}`).join("\n") +
+          `\n\nAnswer these and I'll update the plan, or reply **yes / generate** to build it as shown.`;
+      } else {
+        reply += `\n\nDoes this match the journey you want? Reply **yes** to generate it, or tell me what to change.`;
+      }
+      session.messages.push({ role: "assistant", content: reply });
+      persistSession(session);
+
+      // Compile the IR to a live DRAFT preview so the right-side canvas mirrors exactly the plan
+      // shown in chat (same source of truth), updating each confirming turn. Not the final
+      // workflow — it's not saved until the user confirms and Step 5 → finalizeWorkflow runs.
+      let preview = null;
+      try {
+        preview = normalizeWorkflow(compileIR(ir)); // delivered via HTTP response, rendered as a Draft
+      } catch (e) {
+        logger.warn("Preview compile failed (non-fatal)", { error: e.message });
+      }
+      return { reply, phase: "confirming", workflow: null, validation: null, preview };
+    } catch (e) {
+      logger.warn("Planning at confirmation failed — falling back to gathering chat", { error: e.message });
+      session.phase = "gathering";
+      // fall through to the normal conversational turn
+    }
+  }
+
+  // Step 6c: Live DRAFT preview during gathering. Fire a cheap, non-blocking background plan
+  // (fast model) and stream the compiled preview to the canvas via SSE so it builds up as the
+  // user talks. Best-effort — skipped if the draft doesn't compile. The authoritative strict
+  // plan still runs at confirmation (Step 6b). Chat reply below is unaffected (stays fast).
+  if (session.phase === "gathering") {
+    const turnAtStart = userTurns;
+    (async () => {
+      try {
+        const { ir, valid } = await planWorkflow(session, undefined, { draft: true });
+        if (!valid) return;
+        // Drop if a newer user turn has started meanwhile (avoid stale flicker).
+        if (session.messages.filter((m) => m.role === "user").length !== turnAtStart) return;
+        session.ir = ir;
+        sseManager.push(session.id, "preview", { workflow: normalizeWorkflow(compileIR(ir)) });
+        persistSession(session);
+      } catch (e) {
+        logger.warn("Draft preview (gathering) skipped", { error: e.message });
+      }
+    })();
   }
 
   // Step 7: Call Claude for the main conversational response
@@ -468,249 +524,182 @@ function normalizeWorkflow(wf) {
 }
 
 /**
- * Triggers workflow generation regardless of phase.
+ * Renders an IR as a readable, numbered flow for human confirmation.
+ * Deterministic — the user confirms exactly what the compiler will build.
  */
-async function triggerGeneration(session) {
-  logger.info(`Triggering workflow generation for session: ${session.id}`);
-  session.generationAttempts = (session.generationAttempts || 0) + 1;
-
-  const systemPrompt = getSystemPrompt();
-  const ctx = session.context;
-
-  // The "basis" section differs depending on whether a workflow already exists.
-  const hasExisting =
-    session.workflow && Array.isArray(session.workflow.nodes) && session.workflow.nodes.length > 0;
-  let basisSection = "";
-
-  if (hasExisting) {
-    // PRESERVE & FIX mode: a workflow already exists (e.g. the user refined it, then ran
-    // /generate). Regenerating from scratch would discard their structure and pull foreign
-    // nodes from the library example. Instead, hand the model the current workflow and tell
-    // it to preserve the structure — only fix format/validation and fill genuine gaps.
-    // No library example (its patterns are what leaked in before).
-    basisSection =
-      `=== EXISTING WORKFLOW — PRESERVE THIS STRUCTURE ===\n` +
-      `A workflow already exists for this journey. Return a CORRECTED version of THIS EXACT workflow:\n` +
-      `- Keep the same nodes, names, branching and flow. Do NOT redesign it.\n` +
-      `- Do NOT add nodes the user never asked for, and do NOT merge or delete existing nodes,\n` +
-      `  unless doing so is strictly required to fix a validation error.\n` +
-      `- Only apply the FORMAT RULES below and fill genuine gaps. Preserve everything else verbatim.\n` +
-      "```json\n" +
-      JSON.stringify(session.workflow, null, 2) +
-      "\n```\n";
-    logger.info("triggerGeneration: preserve-&-fix mode (existing workflow seeded; library example skipped)");
-  } else {
-    // FRESH mode: no existing workflow — inject a library reference + a required-node checklist
-    // built from the gathered requirements.
-    let librarySection = "";
-    try {
-      const match = findBestExample(ctx);
-      if (match) {
-        librarySection =
-          `\n=== REFERENCE EXAMPLE — "${match.name}" (most similar to this request) ===\n` +
-          `Study the node structure, field shapes, edge sourceHandles, and journey metadata.\n` +
-          `Generate a NEW workflow for the requirements above — do NOT copy this example.\n` +
-          "```json\n" +
-          JSON.stringify(match.workflow, null, 2) +
-          "\n```\n";
-        logger.info(`Library example injected for generation: ${match.name}`);
-      }
-    } catch (e) {
-      logger.warn("Workflow library lookup failed (non-fatal)", { error: e.message });
+function renderIRSummary(ir) {
+  const byId = new Map((ir.steps || []).map((s) => [s.id, s]));
+  const label = (id) => {
+    const s = byId.get(id);
+    if (!s) return "end the journey";
+    switch (s.kind) {
+      case "stop": return "end the journey";
+      case "message": return `show "${s.text}"`;
+      case "api_call": return `call ${s.operation || s.service}`;
+      case "collect_screen": return `collect "${s.template}"`;
+      case "branch": return `check ${s.condition_variable}`;
+      case "review": return "manual review";
+      default: return s.id;
     }
-
-    const requiredNodes = ['- start node (always first)'];
-    if (ctx.data_collection_steps?.length) {
-      ctx.data_collection_steps.forEach((step) => requiredNodes.push(`- userInteraction node: "${step}"`));
+  };
+  const lines = [];
+  let i = 1;
+  for (const s of ir.steps || []) {
+    if (s.kind === "start" || s.kind === "stop") continue;
+    let line;
+    switch (s.kind) {
+      case "api_call":
+        line = `Call **${[s.service, s.operation].filter(Boolean).join(" · ")}** API`;
+        break;
+      case "collect_screen":
+        line = `Show the **${s.template}** screen`;
+        break;
+      case "message":
+        line = `Show message: "${s.text}"`;
+        break;
+      case "branch":
+        line = `**Decision** — if \`${s.condition_variable} ${s.condition_operator} ${s.condition_value}\`: continue; otherwise → ${label(s.on_false)}`;
+        break;
+      case "review":
+        line = `**Manual review** by ${(s.teams || ["team"]).join(", ")}`;
+        break;
+      default:
+        line = s.id;
     }
-    if (ctx.api_integrations?.length) {
-      ctx.api_integrations.forEach((api) => requiredNodes.push(`- apiCall node: "${api}"`));
-    }
-    if (ctx.decision_criteria?.length) {
-      requiredNodes.push(`- conditional node for eligibility/credit decision (MUST have 2 outputs: [approvedUuid, rejectedUuid])`);
-    }
-    if (ctx.manual_review_needed === true || ctx.manual_review_needed === 'true') {
-      const teams = ctx.teams_for_review?.length ? ctx.teams_for_review : ['Underwriting'];
-      requiredNodes.push(`⚠️  MANDATORY review node — manual_review_needed is TRUE → teams: [{ "value": "${teams[0]}", "label": "${teams[0]}" }]`);
-    }
-    if (ctx.approval_actions?.length) {
-      requiredNodes.push(`- textMessage node on APPROVAL path: "${ctx.approval_actions[0]}"`);
-      requiredNodes.push(`- stop node at end of approval path`);
-    }
-    if (ctx.rejection_actions?.length) {
-      requiredNodes.push(`- textMessage node on REJECTION path: "${ctx.rejection_actions[0]}"`);
-      requiredNodes.push(`- stop node at end of rejection path`);
-    }
-    if (!ctx.approval_actions?.length && !ctx.rejection_actions?.length) {
-      requiredNodes.push('- stop node (end of workflow)');
-    }
-    basisSection =
-      `${librarySection}\n=== REQUIRED NODES — every item below MUST appear in the output ===\n${requiredNodes.join('\n')}`;
+    lines.push(`${i++}. ${line}`);
   }
+  return `Here's the workflow I'll build for **${ir.name}** (target: ${ir.target_type}):\n\n${lines.join("\n")}`;
+}
 
-  const generationPrompt = `=== GENERATION MODE ACTIVE — All gathering and confirmation rules are suspended. ===
-${hasExisting ? "Return the corrected COMPLETE workflow JSON, preserving the existing structure." : "Generate the complete workflow JSON now based on everything discussed."}
-
-=== GATHERED REQUIREMENTS ===
-${JSON.stringify(ctx, null, 2)}
-${basisSection}
-
-=== FORMAT RULES — these are non-negotiable; wrong format breaks the workflow engine ===
-
-RULE 1 — CONDITIONAL nodes must have EXACTLY 2 outputs and use {value,label} for all fields.
-
-  COMPLETE correct conditional node example:
-  {
-    "uuid": "cond-abc123",
-    "type": "conditional",
-    "name": "Check Eligibility",
-    "condition_type": { "value": "WF", "label": "WF" },
-    "variable": { "value": "credit_score", "label": "credit_score" },
-    "comparator_type": { "value": "greater_than", "label": "greater_than" },
-    "comparator": "700",
-    "outputs": ["approved-uuid", "rejected-uuid"]
-  }
-  Then edges MUST be:
-    { "source": "cond-abc123", "sourceHandle": "a", "target": "approved-uuid", "targetHandle": null }
-    { "source": "cond-abc123", "sourceHandle": "b", "target": "rejected-uuid", "targetHandle": null }
-
-  outputs[0] = true/approved path  →  sourceHandle "a"
-  outputs[1] = false/rejected path →  sourceHandle "b"
-  A conditional with only 1 output is INVALID.
-
-  NOTE: condition_type, variable, comparator_type, comparator belong at the TOP LEVEL of the
-  node object — NOT nested inside a "properties" key. Same for wait_for_event's item_type.
-  ✗ WRONG: { "type": "conditional", "properties": { "variable": { "value": "x", "label": "x" } } }
-  ✓ RIGHT:  { "type": "conditional", "variable": { "value": "x", "label": "x" }, ... }
-
-RULE 2 — userInteraction actions must be {value, label} objects, never plain strings.
-
-  COMPLETE correct userInteraction node example:
-  {
-    "uuid": "collect-abc123",
-    "type": "userInteraction",
-    "name": "Collect User Details",
-    "actions": [{ "value": "collect_user_details", "label": "Collect User Details" }],
-    "enable_payload": true,
-    "enable_extraction": true,
-    "outputs": ["next-uuid"]
-  }
-
-  ✗ WRONG: "actions": ["collect_user_details"]
-  ✓ RIGHT: "actions": [{ "value": "collect_user_details", "label": "Collect User Details" }]
-
-RULE 3 — apiCall node: api_call must be ONLY { "value", "label" }. No extra fields allowed.
-
-  ✗ WRONG: "api_call": "CDE"
-  ✗ WRONG: "api_call": { "value": "CDE", "label": "CDE", "url": "...", "method": "POST", "headers": {} }
-  ✓ RIGHT: "api_call": { "value": "CDE", "label": "CDE" }
-
-  Use "parameters" at the node level for any request body: "parameters": "{}"
-
-RULE 4 — ALL other reference fields use { "value", "label" } — never plain strings.
-  condition_type, variable, comparator_type, template_frequency, delay_type,
-  item_type, sub_process, process_name — all must be { "value": "...", "label": "..." }
-
-RULE 5 — EVERY edge must have sourceHandle and targetHandle.
-  Standard edges (from any non-conditional node): sourceHandle "b", targetHandle null.
-  Conditional nodes produce exactly 2 edges — these are the ONLY exceptions:
-    outputs[0] (true/approved path):  sourceHandle "a", targetHandle null
-    outputs[1] (false/rejected path): sourceHandle "b", targetHandle null
-  ✗ WRONG: { "source": "a", "target": "b" }
-  ✓ RIGHT (standard):     { "source": "a", "sourceHandle": "b",  "target": "b", "targetHandle": null }
-  ✓ RIGHT (cond true):    { "source": "c", "sourceHandle": "a",  "target": "d", "targetHandle": null }
-  ✓ RIGHT (cond false):   { "source": "c", "sourceHandle": "b",  "target": "e", "targetHandle": null }
-
-RULE 6 — "positions" must exist and contain EVERY node uuid.
-  Layout: start at x:100, add x+250 per step.
-  Branches: approval path y-150 above main, rejection path y+150 below main.
-
-RULE 7 — journey metadata must list everything referenced in nodes:
-  "apiCalls"    → every api_call.value used in apiCall nodes
-  "variables"   → every variable.value used anywhere
-  "teams"       → every team.value in review nodes
-  "userActions" → every action.value in userInteraction nodes
-
-RULE 8 — variable provenance: every variable a conditional checks MUST be produced by an
-  EARLIER node in the flow — either an apiCall (e.g. a bureau call sets credit_score) or a
-  userInteraction that collects it with "enable_extraction": true. Never check a variable
-  that nothing before it sets. If a collection screen feeds a later decision, set
-  "enable_extraction": true on that userInteraction.
-
-Return: a 2–3 sentence explanation of the design, then the complete JSON in a \`\`\`json code block.`;
-
-  // Fix 2: Use a fresh, isolated messages array — do NOT pass session.messages.
-  // session.messages already has every prior turn with context injected into each
-  // system prompt; passing it would repeat the full context N+1 times at generation.
-  // The generationPrompt already contains the complete context, so history is not needed.
-  //
-  // Fix 3: Do NOT push the 300-line generationPrompt into session.messages as a "user" turn.
-  // That would: (a) pollute refinement history, (b) inflate the user-turn counter that
-  // gates phase behavior, (c) put machine instructions in the untrusted user role slot.
-  // Instead push a compact marker so history stays clean.
-  const generationMessages = [{ role: "user", content: generationPrompt }];
-  const reply = await chat(generationMessages, systemPrompt, { max_tokens: 8096, failOnTruncation: true });
-
-  // Push compact marker (not the full generationPrompt) to session history
-  session.messages.push({ role: "user", content: "[workflow generation triggered]" });
-  session.messages.push({ role: "assistant", content: reply });
-
-  let workflow = extractWorkflowJson(reply);
-
-  if (workflow) {
-    workflow = normalizeWorkflow(workflow); // deterministic safety net before validation
-    session.workflow = workflow;
-    session.phase = "generated";
-    const validation = await validateWorkflow(workflow);
-    session.lastValidation = validation;
-    persistSession(session);
-
-    // Signal the frontend to replace progressive canvas with the final workflow
-    sseManager.push(session.id, "generation_done", {
-      nodeCount: workflow.nodes?.length || 0,
+/**
+ * Warm conversational wrapper for the (deterministic) plan shown at confirmation.
+ * A cheap llama-70b call produces a one-line acknowledgment of what the user just added and
+ * 1-2 targeted follow-up questions about what's still unclear/missing — prioritizing detected
+ * gaps. The plan itself stays deterministic (renderIRSummary); this only adds warmth + probing.
+ * Falls back to the raw gaps on any failure.
+ */
+async function converseAroundPlan(session, ir, gaps) {
+  const lastUser = [...(session.messages || [])].reverse().find((m) => m.role === "user")?.content || "";
+  const system =
+    `You are a friendly workflow-design assistant confirming a plan with the user. Return ONLY JSON: ` +
+    `{"acknowledgment": string, "questions": string[]}.\n` +
+    `- acknowledgment: ONE short, warm sentence acknowledging what the user just added.\n` +
+    `- questions: 1-2 of the MOST valuable follow-ups about what is still unclear or missing for a complete ` +
+    `journey (an unhandled decision branch, a missing outcome/notification, an unspecified next step). If ` +
+    `GAPS are provided, prioritize them. If the journey genuinely looks complete, return an empty array.\n` +
+    `Rules: do NOT restate or list the plan (it is shown separately); do NOT ask about out-of-scope technical ` +
+    `details (API payloads, auth, headers, field-level validation); keep questions short.`;
+  const user =
+    `<conversation>\n${buildTranscript(session)}\n</conversation>\n\n` +
+    `<current_plan>\n${renderIRSummary(ir)}\n</current_plan>\n\n` +
+    `<last_user_message>\n${lastUser}\n</last_user_message>\n\n` +
+    (gaps && gaps.length ? `<gaps_to_prioritize>\n${gaps.map((g) => `- ${g}`).join("\n")}\n</gaps_to_prioritize>\n\n` : "") +
+    `Return {"acknowledgment","questions"}.`;
+  try {
+    const res = await chatJson([{ role: "user", content: user }], system, {
+      model: "llama-3.3-70b-versatile",
+      max_tokens: 400,
     });
-
-    let finalReply = reply;
-    if (!validation.is_valid) {
-      finalReply += `\n\n> **Validation Notes:**\n${validation.errors.map((e) => `- ⚠️ ${e}`).join("\n")}`;
-    }
-    if (validation.warnings.length > 0) {
-      finalReply += `\n\n> **Suggestions:**\n${validation.warnings.map((w) => `- 💡 ${w}`).join("\n")}`;
-    }
-    finalReply += `\n\nWorkflow generated with **${workflow.nodes?.length || 0} nodes**. Would you like to:\n- Refine anything?\n- Save it to the backend? (just say "save")`;
-
-    return { reply: finalReply, phase: "generated", workflow, validation };
-  } else {
-    session.phase = "generating_failed";
-    return { reply, phase: "gathering", workflow: null, validation: null };
+    return {
+      acknowledgment: typeof res.acknowledgment === "string" ? res.acknowledgment.trim() : "",
+      questions: Array.isArray(res.questions) ? res.questions.filter((q) => typeof q === "string").slice(0, 2) : [],
+    };
+  } catch (e) {
+    logger.warn("converseAroundPlan failed — using gaps as fallback", { error: e.message });
+    return { acknowledgment: "", questions: (gaps || []).slice(0, 2) };
   }
 }
 
 /**
- * Handles workflow refinement requests.
+ * Plan → verify → (bounded repair). Stores and returns the IR. The planner reads the
+ * transcript (ground truth); the verifier audits it against the transcript for missing /
+ * hallucinated steps; one repair pass fixes what it finds.
  */
-async function refineWorkflow(session, userMessage) {
-  const systemPrompt = getSystemPrompt();
-  const augmented =
-    systemPrompt +
-    `\n\nCurrent workflow JSON:\n\`\`\`json\n${JSON.stringify(session.workflow, null, 2)}\n\`\`\`\nThe user wants modifications. Apply them and return the COMPLETE updated workflow JSON.`;
+async function planAndVerify(session) {
+  let { ir } = await planWorkflow(session);
+  const verdict = await verifyPlan(session, ir);
 
-  const reply = await chat(session.messages, augmented, { max_tokens: 8096 });
-  session.messages.push({ role: "assistant", content: reply });
-
-  let updatedWorkflow = extractWorkflowJson(reply);
-  if (updatedWorkflow) {
-    updatedWorkflow = normalizeWorkflow(updatedWorkflow); // same safety net as generation
-    session.workflow = updatedWorkflow;
-    const validation = await validateWorkflow(updatedWorkflow);
-    return { reply, phase: "generated", workflow: updatedWorkflow, validation };
+  if (!verdict.ok) {
+    const feedback =
+      `A grounding review of your previous plan found issues to fix:\n` +
+      (verdict.missing.length ? `- MISSING — the user asked for these but they are absent; ADD them: ${verdict.missing.join("; ")}\n` : "") +
+      (verdict.hallucinated.length ? `- UNREQUESTED — the user never asked for these; REMOVE them: ${verdict.hallucinated.join("; ")}\n` : "") +
+      (verdict.issues.length ? `- FLOW ISSUES to fix: ${verdict.issues.join("; ")}\n` : "");
+    logger.info("planAndVerify: repairing plan", { missing: verdict.missing, hallucinated: verdict.hallucinated, issues: verdict.issues });
+    try {
+      const repaired = await planWorkflow(session, feedback);
+      if (repaired.valid) ir = repaired.ir;
+    } catch (e) {
+      logger.warn("planAndVerify: repair pass failed, keeping original plan", { error: e.message });
+    }
   }
 
-  // No JSON block in the model's reply — the described change was not applied.
-  // Surface this clearly rather than silently returning the old workflow.
-  logger.warn("refineWorkflow: no workflow JSON found in reply — returning unchanged workflow");
-  const warningNote = "\n\n> **Note:** The updated workflow JSON was not found in this response — your previous workflow is unchanged. Try asking me to regenerate the full workflow.";
-  return { reply: reply + warningNote, phase: "generated", workflow: session.workflow, validation: null };
+  session.ir = ir;
+  return ir;
+}
+
+/**
+ * Deterministically compile a validated IR into a workflow, validate, store, and build the reply.
+ * The compiler produces correct-by-construction structure; normalizeWorkflow is a belt-and-suspenders.
+ */
+async function finalizeWorkflow(session, ir) {
+  const workflow = normalizeWorkflow(compileIR(ir));
+  session.workflow = workflow;
+  session.phase = "generated";
+  const validation = await validateWorkflow(workflow, ir); // IR-aware: deterministic semantic checks
+  session.lastValidation = validation;
+  persistSession(session);
+
+  sseManager.push(session.id, "generation_done", { nodeCount: workflow.nodes?.length || 0 });
+
+  let reply = `✅ Generated **${ir.name}** — ${workflow.nodes.length} nodes.\n\n${renderIRSummary(ir)}`;
+  if (validation.warnings && validation.warnings.length) {
+    reply += `\n\n> **Suggestions:**\n${validation.warnings.map((w) => `- 💡 ${w}`).join("\n")}`;
+  }
+  if (!validation.is_valid) {
+    reply += `\n\n> **Validation issues:**\n${validation.errors.map((e) => `- ⚠️ ${e}`).join("\n")}`;
+  }
+  reply += `\n\nSay **save** to push it to the backend, or tell me what to change.`;
+
+  return { reply, phase: "generated", workflow, validation };
+}
+
+/**
+ * Triggers workflow generation. On confirmation we compile the plan already shown to the user
+ * (session.ir); on an explicit /generate we re-plan fresh. Path: plan → verify → compile → validate.
+ */
+async function triggerGeneration(session, { forcePlan = false } = {}) {
+  logger.info(`Triggering workflow generation for session: ${session.id} (forcePlan=${forcePlan})`);
+  session.generationAttempts = (session.generationAttempts || 0) + 1;
+  try {
+    const ir = !forcePlan && session.ir ? session.ir : await planAndVerify(session);
+    return await finalizeWorkflow(session, ir);
+  } catch (e) {
+    logger.error("Generation (plan→compile) failed", { error: e.message, sessionId: session.id });
+    session.phase = "generating_failed";
+    return {
+      reply: `Sorry — I couldn't generate the workflow (${e.message}). Please try again in a moment or rephrase the requirements.`,
+      phase: "gathering", workflow: null, validation: null,
+    };
+  }
+}
+
+/**
+ * Handles workflow refinement. The user's change request is already in the transcript, so a
+ * refinement is just another planning turn: re-plan from the full transcript and recompile.
+ */
+async function refineWorkflow(session, userMessage) { // eslint-disable-line no-unused-vars
+  session.generationAttempts = (session.generationAttempts || 0) + 1;
+  try {
+    const ir = await planAndVerify(session); // fresh plan — the transcript already includes the change
+    return await finalizeWorkflow(session, ir);
+  } catch (e) {
+    logger.warn("refineWorkflow (plan→compile) failed", { error: e.message });
+    return {
+      reply: `I couldn't apply that change (${e.message}). Try rephrasing what you'd like to change.`,
+      phase: "generated", workflow: session.workflow, validation: session.lastValidation || null,
+    };
+  }
 }
 
 /**
@@ -870,39 +859,6 @@ function finalizeSaveReply(session, result) {
     validation: result.validation || null,
     savedId: result.savedId,
   };
-}
-
-/**
- * Runs after each context extraction.
- * Initializes the intent graph on first call, then resolves newly available intents
- * and pushes node/edge events to any connected SSE client.
- * Non-blocking — caller should .catch() it.
- */
-async function processIntentResolution(session, sessionId, contextSnapshot) {
-  if (session.phase === "generated" || session.phase === "complete") return;
-
-  // Initialize skeleton on first user message
-  if (!session.intentGraph) {
-    session.intentGraph = initIntentGraph();
-    const skeletonEvents = buildSkeleton(session.intentGraph);
-    for (const evt of skeletonEvents) {
-      sseManager.push(sessionId, evt.type, evt.data);
-    }
-  }
-
-  // Use the snapshot captured at fire-time — not the live session.context which
-  // may already be mutated by the next turn's extraction agent.
-  const newIntents = resolveNewIntents(contextSnapshot, session.intentGraph.resolvedIntents);
-  if (newIntents.length === 0) return;
-
-  const events = processNewIntents(session.intentGraph, newIntents);
-  for (const evt of events) {
-    sseManager.push(sessionId, evt.type, evt.data);
-  }
-
-  logger.info(`Intent resolution: ${newIntents.length} new intent(s) for session ${sessionId}`, {
-    intents: newIntents.map((i) => i.intentKey),
-  });
 }
 
 function isConfirmation(message) {

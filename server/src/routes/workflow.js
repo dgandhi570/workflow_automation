@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
-const { processMessage, getSession, requestSave } = require("../agents/orchestrator");
+const { processMessage, getSession, requestSave, normalizeWorkflow } = require("../agents/orchestrator");
+const { compileIR } = require("../ir/compileWorkflow");
 const { validateWorkflow } = require("../agents/validatorAgent");
 const railsService = require("../services/railsService");
 const { transformToExportFormat } = require("../utils/workflowExporter");
@@ -159,10 +160,20 @@ router.get("/session/:sessionId/workflow", (req, res) => {
   if (!session) {
     return res.status(404).json({ error: "Session not found." });
   }
-  if (!session.workflow) {
-    return res.status(404).json({ error: "No workflow generated yet." });
+  // Final, saveable workflow.
+  if (session.workflow) {
+    return res.json({ workflow: session.workflow, phase: session.phase });
   }
-  res.json({ workflow: session.workflow, phase: session.phase });
+  // Mid-confirmation: no final workflow yet, but a planned IR exists — return a compiled DRAFT
+  // preview so a page reload rehydrates the live canvas instead of showing an empty panel.
+  if (session.ir) {
+    try {
+      return res.json({ preview: normalizeWorkflow(compileIR(session.ir)), phase: session.phase });
+    } catch (e) {
+      logger.warn("Preview compile on GET failed", { error: e.message });
+    }
+  }
+  return res.status(404).json({ error: "No workflow generated yet." });
 });
 
 /**
@@ -206,15 +217,11 @@ router.get("/session/:sessionId/export", (req, res) => {
 
 /**
  * GET /api/workflow/stream/:sessionId
- * Server-Sent Events (SSE) endpoint — pushes progressive node/edge events to the client.
+ * Server-Sent Events (SSE) endpoint — pushes live workflow updates to the client.
  *
  * Events pushed:
- *   node_added    → { node }
- *   node_removed  → { nodeId }
- *   edge_added    → { edge }
- *   edge_removed  → { edgeId }
- *   node_state    → { nodeId, state }
- *   generation_done → { nodeCount }
+ *   preview         → { workflow }   live DRAFT compiled from a background plan during gathering
+ *   generation_done → { nodeCount }  final workflow is ready
  */
 router.get("/stream/:sessionId", (req, res) => {
   const session = getSession(req.params.sessionId);
@@ -229,16 +236,6 @@ router.get("/stream/:sessionId", (req, res) => {
   res.flushHeaders();
 
   sseManager.addConnection(req.params.sessionId, res);
-
-  // Replay all progressive state accumulated before this connection
-  if (session.intentGraph) {
-    for (const node of session.intentGraph.progressiveNodes) {
-      res.write(`event: node_added\ndata: ${JSON.stringify({ node })}\n\n`);
-    }
-    for (const edge of session.intentGraph.progressiveEdges) {
-      res.write(`event: edge_added\ndata: ${JSON.stringify({ edge })}\n\n`);
-    }
-  }
 
   // If final workflow already exists, signal immediately
   if (session.workflow) {

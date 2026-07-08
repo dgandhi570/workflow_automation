@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 
 // ── Node type colours (fill on light background) ─────────────────────────────
 const NODE_CFG = {
@@ -19,7 +19,6 @@ const NODE_CFG = {
   wait_for_event:  { fill:"#f59e0b", text:"#fff", label:"Wait Event"    },
   subProcess:      { fill:"#34d399", text:"#fff", label:"Sub-Process"   },
   parallel:        { fill:"#f472b6", text:"#fff", label:"Parallel"      },
-  _placeholder:    { fill:"#e2e8f0", text:"#94a3b8", label:"TBD"       },
 };
 
 const NW  = 152;   // node width
@@ -29,65 +28,7 @@ const VG  = 68;    // vertical gap between rows
 const PAD = 24;    // canvas padding
 const CW  = 376;   // canvas width — fits the panel
 
-// ── Layout 1: Zone-based (for progressive / SSE workflows) ───────────────────
-// Uses the `_zone` field stamped by intentResolver.js.
-// Progressive nodes have outputs:[] so BFS would fail; _zone is the source of truth.
-const ZONE_SEQUENCE = ['entry', 'collection', 'validation', 'decision', 'approval', 'rejection', 'error'];
-const BRANCH_ZONES  = new Set(['approval', 'rejection']);
-
-function zoneLayout(nodes) {
-  const byZone = {};
-  nodes.forEach(n => {
-    const z = n._zone || 'unknown';
-    if (!byZone[z]) byZone[z] = [];
-    byZone[z].push(n);
-  });
-
-  const positions = {};
-  let row = 0;
-
-  // Sequential (non-branching) zones
-  for (const zone of ZONE_SEQUENCE) {
-    if (BRANCH_ZONES.has(zone)) continue;       // handled separately
-    const zNodes = byZone[zone] || [];
-    if (!zNodes.length) continue;
-    zNodes.forEach((n, i) => {
-      positions[n.uuid] = {
-        x: (CW - NW) / 2,
-        y: PAD + (row + i) * (NH + VG),
-      };
-    });
-    row += zNodes.length;
-  }
-
-  // Branching zones (approval / rejection) — side by side at same rows
-  const leftNodes  = byZone['approval']  || [];
-  const rightNodes = byZone['rejection'] || [];
-  if (leftNodes.length || rightNodes.length) {
-    const lx = PAD;
-    const rx = CW - NW - PAD;
-    const maxLen = Math.max(leftNodes.length, rightNodes.length);
-    leftNodes.forEach((n, i)  => { positions[n.uuid] = { x: lx, y: PAD + (row + i) * (NH + VG) }; });
-    rightNodes.forEach((n, i) => { positions[n.uuid] = { x: rx, y: PAD + (row + i) * (NH + VG) }; });
-    row += maxLen;
-  }
-
-  // Error zone
-  (byZone['error'] || []).forEach((n, i) => {
-    positions[n.uuid] = { x: (CW - NW) / 2, y: PAD + (row + i) * (NH + VG) };
-    row++;
-  });
-
-  // Unknown / unzoned — tuck at bottom
-  (byZone['unknown'] || []).forEach((n, i) => {
-    positions[n.uuid] = { x: PAD, y: PAD + (row + i) * (NH + VG) };
-    row++;
-  });
-
-  return positions;
-}
-
-// ── Layout 2: BFS depth (for final generated workflows) ──────────────────────
+// ── BFS depth layout ──────────────────────────────────────────────────────────
 // Uses node.outputs when present; falls back to the edges array when outputs
 // is missing (LLM sometimes omits it on the start node).
 function bfsLayout(nodes, edges = []) {
@@ -192,25 +133,12 @@ function edgeMid(fp, tp) {
 export default function WorkflowVisualizer({ workflow }) {
   const [tooltip, setTooltip] = useState(null);
   const [hoveredEdge, setHoveredEdge] = useState(null);
-  const [pulse, setPulse] = useState(false);
-
-  const isProgressive = !!workflow?._progressive;
-
-  useEffect(() => {
-    if (!isProgressive) return;
-    const t = setInterval(() => setPulse(p => !p), 850);
-    return () => clearInterval(t);
-  }, [isProgressive]);
 
   const { nodes = [], edges = [] } = workflow || {};
 
-  // Progressive nodes have _zone but no outputs[] — use zone layout.
-  // Final workflow nodes use BFS depth layout, with edges as fallback
-  // when node.outputs is missing (LLM sometimes omits it on start node).
-  const positions = useMemo(() => {
-    const hasZones = nodes.some(n => n._zone);
-    return hasZones ? zoneLayout(nodes) : bfsLayout(nodes, edges);
-  }, [nodes, edges, isProgressive]);
+  // BFS depth layout, with edges as fallback when node.outputs is missing
+  // (the LLM sometimes omits it on the start node).
+  const positions = useMemo(() => bfsLayout(nodes, edges), [nodes, edges]);
 
   const canvasH = useMemo(() => {
     if (!Object.keys(positions).length) return 300;
@@ -249,12 +177,10 @@ export default function WorkflowVisualizer({ workflow }) {
     const isNo  = e.sourceHandle === "b" && edges.some(x => x.source === e.source && x.sourceHandle === "a");
     const color = isYes ? "#10b981" : isNo ? "#ef4444" : "#94a3b8";
     const label = isYes ? "Yes" : isNo ? "No" : "";
-    return { ...e, fp, tp, color, label, isYes, isNo, isTentative: !!e._tentative, key: i };
+    return { ...e, fp, tp, color, label, isYes, isNo, key: i };
   });
 
-  const nodeTypes = [...new Set(
-    nodes.filter(n => n.type && n.type !== "_placeholder").map(n => n.type)
-  )];
+  const nodeTypes = [...new Set(nodes.filter(n => n.type).map(n => n.type))];
 
   return (
     <div style={{ borderRadius:"var(--radius-md)", border:"1px solid var(--border-strong)", overflow:"hidden", boxShadow:"var(--shadow-card)" }}>
@@ -277,12 +203,6 @@ export default function WorkflowVisualizer({ workflow }) {
           );
         })}
         <div style={{ marginLeft:"auto", display:"flex", gap:"10px", alignItems:"center" }}>
-          {isProgressive && (
-            <div style={{ display:"flex", alignItems:"center", gap:"4px" }}>
-              <div style={{ width:"10px", height:"10px", borderRadius:"3px", border:"1.5px dashed var(--accent)", flexShrink:0 }} />
-              <span style={{ fontSize:"10px", color:"var(--accent)" }}>Inferring</span>
-            </div>
-          )}
           <div style={{ display:"flex", alignItems:"center", gap:"4px" }}>
             <div style={{ width:"14px", height:"1.5px", background:"#10b981", borderRadius:"1px" }} />
             <span style={{ fontSize:"10px", color:"#059669" }}>Yes</span>
@@ -305,11 +225,10 @@ export default function WorkflowVisualizer({ workflow }) {
           <defs>
             {/* Arrow markers */}
             {[
-              { id:"arr-default",   color:"#94a3b8" },
-              { id:"arr-yes",       color:"#10b981" },
-              { id:"arr-no",        color:"#ef4444" },
-              { id:"arr-tentative", color:"#cbd5e1" },
-              { id:"arr-hover",     color:"#4f46e5" },
+              { id:"arr-default", color:"#94a3b8" },
+              { id:"arr-yes",     color:"#10b981" },
+              { id:"arr-no",      color:"#ef4444" },
+              { id:"arr-hover",   color:"#4f46e5" },
             ].map(({ id, color }) => (
               <marker key={id} id={id} markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
                 <path d="M0,0 L0,6 L8,3 z" fill={color} />
@@ -336,14 +255,11 @@ export default function WorkflowVisualizer({ workflow }) {
           {/* ── Edges ── */}
           {edgeList.map(e => {
             const isHovered = hoveredEdge === e.key;
-            const markerId = e.isTentative ? "arr-tentative"
-              : isHovered  ? "arr-hover"
+            const markerId = isHovered  ? "arr-hover"
               : e.isYes    ? "arr-yes"
               : e.isNo     ? "arr-no"
               : "arr-default";
-            const strokeColor = e.isTentative ? "#cbd5e1"
-              : isHovered  ? "var(--indigo)"
-              : e.color;
+            const strokeColor = isHovered ? "var(--indigo)" : e.color;
             const strokeW = isHovered ? 2.5 : 1.8;
 
             return (
@@ -353,7 +269,7 @@ export default function WorkflowVisualizer({ workflow }) {
                   d={edgePath(e.fp, e.tp, e.sourceHandle)}
                   fill="none" stroke="transparent" strokeWidth="12"
                   style={{ cursor:"pointer" }}
-                  onMouseEnter={() => !e.isTentative && setHoveredEdge(e.key)}
+                  onMouseEnter={() => setHoveredEdge(e.key)}
                   onMouseLeave={() => setHoveredEdge(null)}
                 />
                 {/* Visible edge */}
@@ -362,12 +278,11 @@ export default function WorkflowVisualizer({ workflow }) {
                   fill="none"
                   stroke={strokeColor}
                   strokeWidth={strokeW}
-                  strokeDasharray={e.isTentative ? "6 4" : "none"}
                   markerEnd={`url(#${markerId})`}
                   style={{ transition:"stroke 0.15s, stroke-width 0.15s", pointerEvents:"none" }}
                 />
                 {/* Yes/No label */}
-                {e.label && !e.isTentative && (() => {
+                {e.label && (() => {
                   const mid = edgeMid(e.fp, e.tp);
                   return (
                     <g style={{ pointerEvents:"none" }}>
@@ -398,8 +313,6 @@ export default function WorkflowVisualizer({ workflow }) {
           {/* ── Nodes ── */}
           {nodes.map(node => {
             const pos = posOf(node.uuid);
-            const isPlaceholder = node._isPlaceholder || node.type === "_placeholder";
-            const isInferring   = !isPlaceholder && node._state === "inferring";
             const cfg = NODE_CFG[node.type] || { fill:"#94a3b8", text:"#fff", label:node.type };
 
             const isRounded = node.type === "start" || node.type === "stop";
@@ -407,57 +320,38 @@ export default function WorkflowVisualizer({ workflow }) {
             const w  = isRounded ? NH * 2 : NW;
             const xOff = isRounded ? (NW - w) / 2 : 0;
 
-            const rawLabel = isPlaceholder ? node.name : (node.name || node.type);
+            const rawLabel = node.name || node.type;
             const label = rawLabel?.length > 18 ? rawLabel.slice(0, 17) + "…" : rawLabel;
-            const sublabel = isPlaceholder ? "TBD" : (NODE_CFG[node.type]?.label || node.type);
-
-            const fillOpacity = isPlaceholder ? 1 : isInferring ? (pulse ? 0.55 : 0.9) : 1;
+            const sublabel = NODE_CFG[node.type]?.label || node.type;
 
             return (
               <g
                 key={node.uuid}
                 transform={`translate(${pos.x + xOff}, ${pos.y})`}
-                style={{ cursor: isPlaceholder ? "default" : "pointer" }}
-                onMouseEnter={() => !isPlaceholder && setTooltip({ x: pos.x + xOff + w / 2, y: pos.y - 8, node })}
+                style={{ cursor: "pointer" }}
+                onMouseEnter={() => setTooltip({ x: pos.x + xOff + w / 2, y: pos.y - 8, node })}
                 onMouseLeave={() => setTooltip(null)}
               >
                 {/* Node body */}
                 <rect
                   x={0} y={0}
                   width={w} height={NH} rx={rx}
-                  fill={isPlaceholder ? "#e2e8f0" : cfg.fill}
-                  fillOpacity={fillOpacity}
-                  stroke={isPlaceholder ? "#cbd5e1" : isInferring ? "#4f46e5" : "rgba(0,0,0,0.06)"}
-                  strokeWidth={isInferring ? 2 : 1}
-                  strokeDasharray={isPlaceholder || isInferring ? "5 3" : "none"}
-                  filter={isPlaceholder ? "none" : "url(#node-shadow)"}
-                  style={{ transition:"fill-opacity 0.4s ease" }}
+                  fill={cfg.fill}
+                  stroke="rgba(0,0,0,0.06)"
+                  strokeWidth={1}
+                  filter="url(#node-shadow)"
                 />
-
-                {/* Inferring glow ring */}
-                {isInferring && (
-                  <rect
-                    x={-4} y={-4} width={w + 8} height={NH + 8} rx={rx + 4}
-                    fill="none"
-                    stroke="#4f46e5"
-                    strokeWidth={1.5}
-                    strokeOpacity={pulse ? 0.5 : 0.1}
-                    strokeDasharray="4 3"
-                    style={{ transition:"stroke-opacity 0.45s ease" }}
-                  />
-                )}
 
                 {/* Node name */}
                 <text
                   x={w / 2}
-                  y={isPlaceholder ? NH / 2 - 2 : NH / 2 - 5}
+                  y={NH / 2 - 5}
                   textAnchor="middle"
                   dominantBaseline="middle"
-                  fill={isPlaceholder ? "#94a3b8" : cfg.text}
-                  fontSize={isPlaceholder ? 10.5 : 11.5}
+                  fill={cfg.text}
+                  fontSize={11.5}
                   fontFamily="Inter, sans-serif"
-                  fontWeight={isPlaceholder ? "400" : "600"}
-                  fontStyle={isPlaceholder ? "italic" : "normal"}
+                  fontWeight="600"
                   style={{ pointerEvents:"none", userSelect:"none" }}
                 >
                   {label}
@@ -469,7 +363,7 @@ export default function WorkflowVisualizer({ workflow }) {
                     x={w / 2} y={NH - 9}
                     textAnchor="middle"
                     dominantBaseline="middle"
-                    fill={isPlaceholder ? "#cbd5e1" : "rgba(255,255,255,0.65)"}
+                    fill="rgba(255,255,255,0.65)"
                     fontSize={8}
                     fontFamily="Inter, sans-serif"
                     style={{ pointerEvents:"none", userSelect:"none" }}
@@ -488,7 +382,6 @@ export default function WorkflowVisualizer({ workflow }) {
               node.name && `Name: ${node.name}`,
               `Type: ${node.type}`,
               `UUID: ${node.uuid?.slice(0, 10)}…`,
-              node._state && `State: ${node._state}`,
               node.outputs?.length && `Outputs: ${node.outputs.length}`,
             ].filter(Boolean);
             const bw = 180, bh = lines.length * 16 + 16;
@@ -523,29 +416,13 @@ export default function WorkflowVisualizer({ workflow }) {
       }}>
         <span style={{ display:"flex", gap:"10px" }}>
           <span>
-            <strong style={{ color:"var(--text-secondary)" }}>
-              {nodes.filter(n => !n._isPlaceholder && n.type !== "_placeholder").length}
-            </strong> nodes
+            <strong style={{ color:"var(--text-secondary)" }}>{nodes.length}</strong> nodes
           </span>
           <span>
-            <strong style={{ color:"var(--text-secondary)" }}>
-              {edges.filter(e => !e._tentative).length}
-            </strong> edges
+            <strong style={{ color:"var(--text-secondary)" }}>{edges.length}</strong> edges
           </span>
-          {isProgressive && nodes.some(n => n._state === "inferring") && (
-            <span style={{ color:"var(--accent)", fontWeight:"500" }}>
-              ⊙ {nodes.filter(n => n._state === "inferring").length} inferring
-            </span>
-          )}
-          {isProgressive && nodes.some(n => n._isPlaceholder) && (
-            <span style={{ color:"var(--text-muted)" }}>
-              {nodes.filter(n => n._isPlaceholder).length} TBD
-            </span>
-          )}
         </span>
-        <span style={{ color:"var(--text-muted)" }}>
-          {isProgressive ? "Building…" : "Hover nodes for details"}
-        </span>
+        <span style={{ color:"var(--text-muted)" }}>Hover nodes for details</span>
       </div>
     </div>
   );

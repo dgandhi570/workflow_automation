@@ -203,20 +203,20 @@ const NODE_COLORS = {
   wait_for_event: "#d97706",
 };
 
-export default function WorkflowPanel({ workflow, progressiveWorkflow, validation, isSaving, onSave, pendingSave, onConfirmSave, onCancelSave }) {
+export default function WorkflowPanel({ workflow, previewWorkflow, validation, isSaving, onSave, pendingSave, onConfirmSave, onCancelSave }) {
   const [activeTab, setActiveTab] = useState("visual");
   const [copied, setCopied] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  const displayWorkflow = workflow || progressiveWorkflow;
-  const isProgressive = !workflow && !!progressiveWorkflow;
+  // Precedence: final workflow > live IR draft.
+  const displayWorkflow = workflow || previewWorkflow;
+  const isDraft = !workflow && !!previewWorkflow; // live DRAFT from the IR (not yet saved)
 
-  // Switch to visual tab automatically when progressive nodes start arriving
+  // Switch to the visual tab automatically when a draft starts rendering.
+  const draftNodeCount = previewWorkflow?.nodes?.length || 0;
   useEffect(() => {
-    if (isProgressive && progressiveWorkflow?.nodes?.length > 0) {
-      setActiveTab("visual");
-    }
-  }, [isProgressive, progressiveWorkflow?.nodes?.length]);
+    if (isDraft && draftNodeCount > 0) setActiveTab("visual");
+  }, [isDraft, draftNodeCount]);
 
   if (!displayWorkflow) {
     const NODE_PREVIEW = [
@@ -301,7 +301,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
 
           {/* Feature pills */}
           <div style={{ display:"flex", gap:"8px", flexWrap:"wrap", justifyContent:"center" }}>
-            {[["⚡","Live preview"],["🔗","Auto-wired edges"],["📐","Zone layout"]].map(([icon,label]) => (
+            {[["⚡","Live preview"],["🔗","Auto-wired edges"],["📐","Auto layout"]].map(([icon,label]) => (
               <div key={label} style={{
                 display:"flex", alignItems:"center", gap:"5px",
                 fontSize:"11px", fontWeight:"500",
@@ -318,12 +318,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
   }
 
   const { journey, nodes = [] } = displayWorkflow;
-  const realNodes = nodes.filter((n) => !n._isPlaceholder && n.type !== "_placeholder");
-
-  const nodeCounts = realNodes.reduce((acc, n) => {
-    acc[n.type] = (acc[n.type] || 0) + 1;
-    return acc;
-  }, {});
+  const realNodes = nodes;
 
   const getExportJson = async () => {
     try {
@@ -360,51 +355,48 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
     }
   };
 
-  // During progressive mode only show nodes + visual; json/overview need the final workflow
-  const tabs = isProgressive ? ["nodes", "visual"] : ["overview", "nodes", "visual", "json"];
+  // A draft (live IR preview or legacy progressive) shows only nodes + visual; json/overview
+  // are reserved for the final, saveable workflow.
+  const tabs = isDraft ? ["nodes", "visual"] : ["overview", "nodes", "visual", "json"];
 
   return (
     <div style={styles.panel}>
       <div style={{
         ...styles.header,
-        background: isProgressive ? "linear-gradient(135deg,#7c3aed,#a855f7)" : "var(--gradient-brand)",
+        background: isDraft ? "linear-gradient(135deg,#7c3aed,#a855f7)" : "var(--gradient-brand)",
         border:"none",
       }}>
         <span style={{ ...styles.title, color:"#fff", fontSize:"13px" }}>
-          <span>{isProgressive ? "⚙" : "✦"}</span>
-          {isProgressive ? (journey?.name || "Building Workflow…") : (journey?.name || "Workflow")}
+          <span>{isDraft ? "◐" : "✦"}</span>
+          {journey?.name || (isDraft ? "Draft workflow" : "Workflow")}
         </span>
         <span style={{
           fontSize:"10px", fontWeight:"700",
           background:"rgba(255,255,255,0.18)", border:"1px solid rgba(255,255,255,0.25)",
           color:"#fff", padding:"2px 9px", borderRadius:"20px", letterSpacing:"0.2px",
         }}>
-          {isProgressive ? `${realNodes.length} nodes · building` : `${realNodes.length} nodes`}
+          {isDraft ? `${realNodes.length} nodes · draft` : `${realNodes.length} nodes`}
         </span>
       </div>
 
-      {/* Progressive build status bar */}
-      {isProgressive && (
+      {/* Draft status bar — the canvas mirrors the plan shown in chat, live */}
+      {isDraft && (
         <div style={{
           padding: "7px 18px",
-          background: "linear-gradient(90deg, rgba(79,70,229,0.04) 0%, rgba(99,102,241,0.02) 100%)",
-          borderBottom: "1px solid rgba(79,70,229,0.15)",
+          background: "linear-gradient(90deg, rgba(124,58,237,0.06) 0%, rgba(168,85,247,0.03) 100%)",
+          borderBottom: "1px solid rgba(124,58,237,0.15)",
           fontSize: "11px", fontWeight: "500",
-          color: "var(--accent)",
+          color: "#7c3aed",
           display: "flex", alignItems: "center", gap: "8px",
         }}>
           <span style={{
-            width: "14px", height: "14px",
-            border: "2px solid rgba(79,70,229,0.2)",
-            borderTop: "2px solid var(--accent)",
-            borderRadius: "50%",
-            display: "inline-block",
-            animation: "spin 0.9s linear infinite",
-            flexShrink: 0,
+            width: "8px", height: "8px", borderRadius: "50%",
+            background: "#a855f7", display: "inline-block",
+            animation: "pulse 1.5s ease-in-out infinite", flexShrink: 0,
           }} />
-          Mapping intents to nodes in real-time
-          <span style={{ color: "rgba(79,70,229,0.4)", marginLeft: "auto", fontWeight: "400" }}>
-            confirm when ready
+          Live draft of your plan
+          <span style={{ color: "rgba(124,58,237,0.5)", marginLeft: "auto", fontWeight: "400" }}>
+            reply “yes” to build & save
           </span>
         </div>
       )}
@@ -536,41 +528,24 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
 
         {activeTab === "nodes" && (
           <div style={styles.nodeList}>
-            {nodes.map((node, i) => {
-              const isPlaceholder = node._isPlaceholder || node.type === "_placeholder";
-              const isInferring = !isPlaceholder && node._state === "inferring";
-              return (
-                <div key={i} style={{
-                  ...styles.nodeItem(node.type),
-                  opacity: isPlaceholder ? 0.4 : 1,
-                  border: isInferring ? "1px dashed rgba(79,70,229,0.3)" : "1px solid var(--border)",
-                }}>
-                  <div style={{
-                    ...styles.nodeDot(NODE_COLORS[node.type] || "#64748b"),
-                    background: isPlaceholder ? "#374151" : (NODE_COLORS[node.type] || "#64748b"),
-                  }} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{
-                      fontWeight: "500", overflow: "hidden",
-                      textOverflow: "ellipsis", whiteSpace: "nowrap",
-                      fontStyle: isPlaceholder ? "italic" : "normal",
-                      color: isPlaceholder ? "var(--text-muted)" : undefined,
-                    }}>
-                      {node.name || node.type}
-                    </div>
-                    <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      {isPlaceholder ? "TBD" : node.type}
-                      {isInferring && <span style={{ color: "var(--accent)", marginLeft: "4px" }}>· inferring</span>}
-                    </div>
+            {nodes.map((node, i) => (
+              <div key={i} style={styles.nodeItem(node.type)}>
+                <div style={styles.nodeDot(NODE_COLORS[node.type] || "#64748b")} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: "500", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {node.name || node.type}
                   </div>
-                  {!isPlaceholder && node.outputs?.length > 0 && (
-                    <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-                      → {node.outputs.length}
-                    </span>
-                  )}
+                  <div style={{ fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                    {node.type}
+                  </div>
                 </div>
-              );
-            })}
+                {node.outputs?.length > 0 && (
+                  <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+                    → {node.outputs.length}
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
         )}
 
@@ -617,7 +592,7 @@ export default function WorkflowPanel({ workflow, progressiveWorkflow, validatio
         )}
       </div>
 
-      {!isProgressive && (
+      {!isDraft && (
         pendingSave ? (
           /* Human-in-the-loop confirmation — pushing to the production engine. */
           <div style={{ ...styles.footer, flexDirection: "column", gap: "10px", alignItems: "stretch" }}>
